@@ -6,7 +6,8 @@ import { EmptyState, SessionDot, Switch } from "../../components/ui";
 import { useDocumentTitle } from "../../components/hooks";
 import { instruments, MARKET_ORDER, MARKET_SHORT, STYLE_LABEL, getInstrument, instrumentsIn, riskPerUnit, useDataset } from "../../engine/universe";
 import { useData } from "../../components/DataProvider";
-import { LiveUnavailable, NAState, fmtAsOf, sitOutLabel } from "../../components/badges";
+import { FreshnessBadge, LiveUnavailable, NAState, fmtAsOf, sitOutLabel } from "../../components/badges";
+import { LivePrice } from "../../components/signal";
 import { marketApi } from "../../api/market";
 import { useApi } from "../../api/useApi";
 import { track } from "../../api/events";
@@ -234,24 +235,74 @@ export function Signals() {
           >
             {markets.length === 0
               ? "Select at least one market."
-              : "Tudumm only issues calls when the layers line up, so narrow filters can come up empty."}
+              : "Calls only appear when a clear setup forms, so narrow filters can come up empty."}
           </EmptyState>
         ) : (
-          <div className="feed__grid">
-            {list.map((inst, i) => (
-              <SignalCard key={inst.symbol} inst={inst} revealDelay={i < 9 ? 120 + i * 110 : 0} trackable />
-            ))}
-          </div>
+          <FeedSections list={list} statuses={statuses} />
         )}
       </div>
 
       <aside className="rail" aria-label="Status, sit-outs and your risk">
         <EngineCadence />
         <AwaitingData />
-        <SitOutList />
+        {!showSit && <SitOutList />}
         <YourRisk />
       </aside>
     </div>
+  );
+}
+
+/* ---------- feed: live calls as cards, sit-outs as uniform rows ---------- */
+function isSitOut(inst: Instrument, statuses: Record<string, LiveStatus>): boolean {
+  return statuses[inst.symbol] === "sit_out" || !isTrade(inst.signal);
+}
+
+function FeedSections({ list, statuses }: { list: Instrument[]; statuses: Record<string, LiveStatus> }) {
+  const calls = list.filter((i) => !isSitOut(i, statuses));
+  const sits = list.filter((i) => isSitOut(i, statuses));
+  return (
+    <>
+      {calls.length > 0 ? (
+        <section aria-label="Live calls">
+          <div className="feed__grid">
+            {calls.map((inst, i) => (
+              <SignalCard key={inst.symbol} inst={inst} revealDelay={i < 9 ? 120 + i * 110 : 0} trackable />
+            ))}
+          </div>
+        </section>
+      ) : (
+        <p className="feed__none t2">No live calls for these filters right now.</p>
+      )}
+      {sits.length > 0 && (
+        <section className="sitrows" aria-label="Sitting out">
+          <header className="sitrows__head">
+            <span className="eyebrow">Sitting out</span>
+            <span className="mono t3">{sits.length}</span>
+          </header>
+          <ul className="sitrows__list">
+            {sits.map((inst) => (
+              <li key={inst.symbol}>
+                <Link to={`/app/i/${inst.symbol}`} className="sitrow">
+                  <span className="sitrow__id">
+                    <b className="mono">{inst.symbol}</b>
+                    <span className="sitrow__name t3">{inst.name}</span>
+                  </span>
+                  <span className="sitrow__px">
+                    <LivePrice inst={inst} showChange />
+                  </span>
+                  <span className="sitrow__why">
+                    <span className="chip">{sitOutLabel(inst.signal.sitOutReason) ?? regimeLabel(inst.signal.regime)}</span>
+                  </span>
+                  <span className="sitrow__fresh">
+                    <FreshnessBadge inst={inst} compact showProxy={false} />
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
   );
 }
 

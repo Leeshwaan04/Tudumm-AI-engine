@@ -60,8 +60,12 @@ function extensionPreview(): Plugin {
   };
 }
 
-/** Local Worker API (wrangler dev). Override with TUDUMM_API_PORT=8787 etc. */
-const API_TARGET = `http://127.0.0.1:${process.env.TUDUMM_API_PORT ?? 8789}`;
+/** Local Worker API (wrangler dev). Override with TUDUMM_API_PORT=8787 etc., or point the UI at the
+ *  live API for read-only UI work with TUDUMM_API_URL=https://tudumm.in (sign-in/writes won't work
+ *  there: the API's Origin checks reject localhost, as they should). */
+const API_URL = process.env.TUDUMM_API_URL;
+const API_TARGET = API_URL ?? `http://127.0.0.1:${process.env.TUDUMM_API_PORT ?? 8789}`;
+const REMOTE = !!API_URL;
 
 export default defineConfig({
   plugins: [react(), extensionPreview()],
@@ -70,8 +74,8 @@ export default defineConfig({
     strictPort: true,
     // Same-origin /api in dev so the __Host- session cookie and the API's Origin checks behave as
     // in production. The Host header is kept (changeOrigin: false) for the same reason.
-    proxy: { "/api": { target: API_TARGET, changeOrigin: false, ws: false } },
+    proxy: { "/api": { target: API_TARGET, changeOrigin: REMOTE, secure: true, ws: false } },
   },
-  preview: { port: 5180, strictPort: true, proxy: { "/api": { target: API_TARGET, changeOrigin: false } } },
+  preview: { port: 5180, strictPort: true, proxy: { "/api": { target: API_TARGET, changeOrigin: REMOTE, secure: true } } },
   build: { chunkSizeWarningLimit: 900 },
 });
