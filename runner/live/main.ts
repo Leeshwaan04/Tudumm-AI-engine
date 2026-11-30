@@ -11,7 +11,9 @@ import type { QuoteRow } from "../../worker/src/market/types.ts";
 import { nseSessionOpen } from "../../worker/src/market/instruments.ts";
 import { FivePaisa, FpError, FpFeed } from "./fivepaisa.ts";
 import type { FpConfig } from "./fivepaisa.ts";
-import { IN_DEFS, IndiaBook, VIX, backfillDaily, dayT, istYmd, loadScrips, vixSnapshot } from "./india.ts";
+import { IN_DEFS, IndiaBook, VIX, backfillDaily, dayT, istYmd, loadScripCatalog, loadScrips, vixSnapshot } from "./india.ts";
+import type { ScripRow } from "./india.ts";
+import { IndiaDerivativesBook, selectNseIndexDerivatives } from "./derivatives.ts";
 import { CRYPTO_SYMBOLS, CryptoFeed } from "./crypto.ts";
 import { Ingest } from "./push.ts";
 import type { IngestBody, IngestResult } from "./push.ts";
@@ -178,6 +180,9 @@ export async function main(argv: string[]): Promise<number> {
   /* ---------- India ---------- */
   const fp = cfg.fp ? new FivePaisa(cfg.fp) : null;
   const book = new IndiaBook();
+  let derivativesBook: IndiaDerivativesBook | null = null;
+  let derivativeCatalogRows: ScripRow[] = [];
+  let derivativesFeed: FpFeed | null = null;
   const ist = {
     loginDay: "",
     historyDays: 0, // 0 until the first full backfill succeeds
@@ -213,6 +218,16 @@ export async function main(argv: string[]): Promise<number> {
       const { map, notes } = await loadScrips(fp, join(ROOT, "runner", ".cache"), cfg.scripOverrides, now);
       if (map.size < IN_SYMBOLS.length) throw new Error(`only ${map.size} of ${IN_SYMBOLS.length} India scrips resolved (${notes.join(", ")})`);
       book.setScrips(map);
+      try {
+        const catalog = await loadScripCatalog(fp, join(ROOT, "runner", ".cache"), ["nse_fo"], now);
+        derivativeCatalogRows = catalog.rows;
+        derivativesBook = null;
+        log("india", `5paisa index derivatives catalog loaded (${catalog.rows.length} contracts); waiting for fresh index spots to select near-ATM subscriptions`);
+      } catch (e) {
+        derivativeCatalogRows = [];
+        derivativesBook = null;
+        warn("india", `5paisa index derivatives feed disabled: ${e instanceof Error ? e.message : "catalog unavailable"}`);
+      }
       book.bars.clear(); // yesterday's forming bars are final in D1 already
       // the day only counts as set up once the scrips are known; until then the clock keeps retrying
       ist.loginDay = istParts(now).ymd;
@@ -265,6 +280,7 @@ export async function main(argv: string[]): Promise<number> {
       onTicks: (ticks) => {
         ist.lastMsgAt = Date.now();
         for (const t of ticks) book.apply(t, Date.now());
+        startDerivativesFeed();
       },
       onState: (s, detail) => {
         ist.feedOpen = s === "open";
@@ -274,10 +290,63 @@ export async function main(argv: string[]): Promise<number> {
     });
     feed.start();
   };
+  const startDerivativesFeed = () => {
+    if (!fp || !nseSessionOpen(Date.now()) || !derivativeCatalogRows.length) return;
+    const now = Date.now();
+    const spots = new Map<string, number>();
+    for (const s of ["NIFTY", "BANKNIFTY"]) {
+      const q = book.quotes.get(s);
+      const age = q ? now - Date.parse(q.asOf) : Infinity;
+      if (q && q.source === "5paisa" && age >= 0 && age <= 30_000) spots.set(s, q.price);
+    }
+    if (spots.size !== 2) return;
+    if (derivativesBook) {
+      const currentBook = derivativesBook;
+      const mustReselect = [...spots].some(([underlying, price]) => {
+        const strikes = currentBook.contracts
+          .filter((c) => c.underlying === underlying && c.kind === "option" && c.strike !== null)
+          .flatMap((c) => c.strike === null ? [] : [c.strike]);
+        return strikes.length > 0 && (price < Math.min(...strikes) || price > Math.max(...strikes));
+      });
+      if (!mustReselect) return;
+      derivativesFeed?.stop();
+      derivativesFeed = null;
+      derivativesBook = null;
+      log("india", "5paisa index moved outside subscribed strikes; refreshing the near-ATM contract set");
+    }
+    if (!derivativesBook) {
+      try {
+        const contracts = selectNseIndexDerivatives(derivativeCatalogRows, now, spots);
+        if (!contracts.length) {
+          derivativeCatalogRows = [];
+          warn("india", "5paisa index derivatives feed unavailable: no active NIFTY/BANKNIFTY contracts match the catalog");
+          return;
+        }
+        derivativesBook = new IndiaDerivativesBook(contracts);
+        log("india", `5paisa index derivatives subscriptions: ${contracts.length} near-ATM contracts across NIFTY/BANKNIFTY`);
+      } catch (e) {
+        derivativeCatalogRows = [];
+        warn("india", `5paisa index derivatives feed unavailable: ${e instanceof Error ? e.message : "contract selection failed"}`);
+        return;
+      }
+    }
+    const contracts = derivativesBook.contracts.map((c) => c.scrip);
+    derivativesFeed = new FpFeed(fp, contracts, {
+      onTicks: (ticks) => derivativesBook?.apply(ticks, Date.now()),
+      onOpenInterest: (rows) => derivativesBook?.applyOpenInterest(rows, Date.now()),
+      onState: (s, detail) => (s === "open" ? log : warn)("india", `5paisa derivatives feed ${s}: ${detail}`),
+    }, { includeOpenInterest: true });
+    derivativesFeed.start();
+  };
   const stopFeed = () => {
-    if (!feed) return;
-    feed.stop();
-    feed = null;
+    if (feed) {
+      feed.stop();
+      feed = null;
+    }
+    if (derivativesFeed) {
+      derivativesFeed.stop();
+      derivativesFeed = null;
+    }
     ist.feedOpen = false;
     log("india", "feed stopped (session over)");
   };
@@ -287,16 +356,19 @@ export async function main(argv: string[]): Promise<number> {
   const indiaPush = async () => {
     if (!fp || ist.busy || !book.bySymbol.size) return;
     const now = Date.now();
-    if (!nseSessionOpen(now) && !book.dirty.size) return;
+    const snapshots = derivativesBook?.takeSnapshots(book.quotes, now) ?? [];
+    if (!nseSessionOpen(now) && !book.dirty.size && !snapshots.length) return;
     ist.busy = true;
     try {
       const alive = ist.feedOpen && now - ist.lastMsgAt < 45_000;
       const heartbeat = alive && now - ist.lastHeartbeat > 60_000;
       const quotes = book.takeQuotes(heartbeat, new Date(now).toISOString());
       const barsDue = now - ist.lastBars > 60_000 && book.bars.size > 0;
-      const candles = barsDue ? [...book.bars.values()] : [];
-      if (!quotes.length && !candles.length) return;
-      const r = await send({ job: "live-india", quotes, candles, lifecycle: true });
+      const intradayCandles = book.pendingIntradayCandles();
+      const candles = [...(barsDue ? book.bars.values() : []), ...intradayCandles];
+      if (!quotes.length && !candles.length && !snapshots.length) return;
+      const r = await send({ job: "live-india", quotes, candles, snapshots, lifecycle: true });
+      if (r) book.acknowledgeIntradayCandles(intradayCandles);
       if (heartbeat) ist.lastHeartbeat = now;
       if (barsDue) ist.lastBars = now;
       reportEngine("india", r);
@@ -316,6 +388,7 @@ export async function main(argv: string[]): Promise<number> {
     try {
       const ticks = await fp.marketFeed(quiet.map((s) => book.bySymbol.get(s)).filter((x): x is NonNullable<typeof x> => !!x));
       for (const t of ticks) book.apply(t, Date.now());
+      startDerivativesFeed();
     } catch (e) {
       warn("india", `REST fallback: ${e instanceof Error ? e.message : "failed"}`);
       await indiaHealth(false, `REST fallback failed; feed ${ist.feedOpen ? "open" : "down"}`);

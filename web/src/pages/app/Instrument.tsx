@@ -16,6 +16,7 @@ import { convert, rateNote } from "../../engine/fx";
 import { fmtMoney, fmtPrice, fmtR, fmtSignedPct, MINUS } from "../../engine/format";
 import { layerTone } from "../../engine/evidence";
 import { useDataset } from "../../engine/universe";
+import { intradayStats } from "../../engine/intraday";
 import { useData } from "../../components/DataProvider";
 import { EngineTag, FreshnessBadge, LiveUnavailable, NAState, SourceLine, fmtAsOf, sitOutLabel } from "../../components/badges";
 import { AlertsPanel } from "../../components/AlertsPanel";
@@ -437,6 +438,7 @@ function RelatedRow({ inst }: { inst: Inst }) {
 
 /* ---------------- live chart panel ---------------- */
 function liveTimeframes(inst: Inst): string[] {
+  if (inst.market === "IN" && inst.freshness === "realtime") return ["15m", "1D", "1W"];
   return inst.source === "binance" || inst.symbol === "XAUUSD" ? ["15m", "1H", "4H", "1D", "1W"] : ["1D", "1W"];
 }
 
@@ -444,9 +446,12 @@ function LiveChartPanel({ inst, status }: { inst: Inst; status: ReturnType<typeo
   const tfs = liveTimeframes(inst);
   const s = inst.signal;
   const sigTf = (s as { timeframe?: string }).timeframe;
-  const [tf, setTf] = useState<string>(sigTf && tfs.includes(sigTf) ? sigTf : tfs.includes("4H") ? "4H" : "1D");
+  const [tf, setTf] = useState<string>(sigTf && tfs.includes(sigTf) ? sigTf : tfs.includes("4H") ? "4H" : tfs.includes("15m") ? "15m" : "1D");
   const [showEma, setShowEma] = useState(true);
+  const [showVwap, setShowVwap] = useState(true);
+  const [showProfile, setShowProfile] = useState(false);
   const realtime = inst.freshness === "realtime";
+  const intraday = inst.market === "IN" && realtime && tf === "15m";
   const q = useApi<CandlesRes>(`mkt:candles:${inst.symbol}:${tf}`, () => marketApi.candles(inst.symbol, tf, 400), {
     refreshMs: realtime ? 60_000 : 300_000,
     staleMs: 20_000,
@@ -456,6 +461,7 @@ function LiveChartPanel({ inst, status }: { inst: Inst; status: ReturnType<typeo
   const bars = d?.bars ?? [];
   const effTf = (d as (CandlesRes & { requestedTf?: string; note?: string | null }) | undefined)?.tf ?? tf;
   const note = (d as (CandlesRes & { note?: string | null }) | undefined)?.note ?? null;
+  const stats = useMemo(() => intradayStats(bars), [bars]);
   return (
     <section className="panel chart-panel o-1" aria-label="Price chart">
       <div className="chart-panel__bar">
@@ -469,6 +475,16 @@ function LiveChartPanel({ inst, status }: { inst: Inst; status: ReturnType<typeo
         <button type="button" className="fchip" aria-pressed={showEma} onClick={() => setShowEma((v) => !v)}>
           EMA 20 / 50
         </button>
+        {intraday && (
+          <>
+            <button type="button" className="fchip" aria-pressed={showVwap} onClick={() => setShowVwap((v) => !v)}>
+              Session VWAP
+            </button>
+            <button type="button" className="fchip" aria-pressed={showProfile} onClick={() => setShowProfile((v) => !v)}>
+              Visible profile*
+            </button>
+          </>
+        )}
         <div className="chart-legend mono" aria-hidden="true">
           {showEma && (
             <>
@@ -495,6 +511,18 @@ function LiveChartPanel({ inst, status }: { inst: Inst; status: ReturnType<typeo
           )}
         </div>
       </div>
+      {intraday && (
+        <div className="chart-panel__stats mono" aria-label="Intraday analytics">
+          <span>ATR 14 {stats.atr === null ? "—" : fmtPrice(inst, stats.atr, { currency: false })}</span>
+          <span>Rel. vol {stats.relativeVolume === null ? "—" : `${stats.relativeVolume.toFixed(2)}× recent bars`}</span>
+          <span>
+            Opening range {stats.openingRange
+              ? `${fmtPrice(inst, stats.openingRange.low, { currency: false })}–${fmtPrice(inst, stats.openingRange.high, { currency: false })}`
+              : "building (first 30 min)"}
+          </span>
+          {showProfile && <span>*OHLCV-estimated profile; not order-book volume.</span>}
+        </div>
+      )}
       {q.error && !d ? (
         <div className="chart chart--na">
           <NAState title="Chart data didn't load" reason="The candles endpoint didn't answer. The price above still updates.">
@@ -512,7 +540,7 @@ function LiveChartPanel({ inst, status }: { inst: Inst; status: ReturnType<typeo
           <NAState title="No bars stored yet" reason={note ?? "The ingest job hasn't produced history for this instrument and timeframe yet."} />
         </div>
       ) : (
-        <LiveChart inst={inst} bars={bars} line={line} tfSec={TF_SECONDS[effTf] ?? 86400} tickable={realtime && effTf === tf} showEma={showEma} status={status} />
+        <LiveChart inst={inst} bars={bars} line={line} tfSec={TF_SECONDS[effTf] ?? 86400} tickable={realtime && effTf === tf} showEma={showEma} showVwap={showVwap} showProfile={showProfile} status={status} />
       )}
       <p className="chart-panel__foot">
         {d ? (

@@ -54,6 +54,8 @@ export async function derivativesView(db: MarketDb, i: InstrumentDef) {
     };
   }
   const c = s.json as ChainSnapshot;
+  const ageSec = Math.max(0, Math.round((Date.now() - Date.parse(c.asOf)) / 1000));
+  const live = c.source === "5paisa";
   return {
     available: true,
     kind: "option_chain",
@@ -76,13 +78,18 @@ export async function derivativesView(db: MarketDb, i: InstrumentDef) {
     putWall: c.putWall,
     buildUp: c.buildUp,
     futures: c.futures,
+    futuresMarket: c.futuresMarket ?? null,
+    oiAvailable: c.oiAvailable ?? true,
+    quoteCoverage: c.quoteCoverage ?? null,
     lotSize: c.lotSize,
     lotNote: c.lotNote,
     notes: c.notes,
     convention: c.convention,
     asOf: c.asOf,
     source: c.source,
-    freshness: "eod",
+    freshness: live ? "realtime" : "eod",
+    stale: live && ageSec > 30,
+    ageSec,
     proxyNote: i.proxyNote,
   };
 }
@@ -223,6 +230,29 @@ export async function depthView(db: MarketDb, i: InstrumentDef) {
 
 /* ---------------- candles ---------------- */
 export async function candlesView(db: MarketDb, i: InstrumentDef, tf: string, limit: number) {
+  if (i.market === "IN" && tf === "15m") {
+    const [rows, quote] = await db.read([
+      readCandlesStmt([i.symbol], "15m", limit),
+      stmt(`SELECT source, as_of FROM quotes WHERE symbol = ?`, i.symbol),
+    ]);
+    const bars = (rows ?? []).map(rowBar);
+    const liveQuote = quote?.[0]?.source === "5paisa";
+    return {
+      symbol: i.symbol,
+      tf,
+      requestedTf: tf,
+      ohlc: true,
+      bars: liveQuote ? bars : [],
+      source: liveQuote ? "5paisa" : i.source,
+      freshness: liveQuote ? "realtime" : i.freshness,
+      asOf: liveQuote && quote?.[0]?.as_of ? String(quote[0].as_of) : null,
+      note: !liveQuote
+        ? "15-minute candles require a current 5paisa quote/feed; no alternate source is presented as intraday data."
+        : bars.length
+          ? "15-minute OHLCV bars are aggregated from received 5paisa ticks; the current bar is still forming."
+          : "No intraday bars yet. 15-minute bars populate from the live 5paisa feed during NSE trading hours; historical intraday backfill is not available.",
+    };
+  }
   if (i.source === "binance") {
     try {
       const bars = await fetchKlines(i.dataSymbol, BINANCE_TF[tf] ?? "4h", limit);

@@ -11,6 +11,7 @@ import { parseNetDate } from "./fivepaisa.ts";
 
 export const IN_DEFS = INSTRUMENTS.filter((i) => i.market === "IN");
 export const VIX = "INDIAVIX";
+const MAX_LIVE_QUOTE_AGE_MS = 120_000;
 
 /** Index names as they can appear in the scrip master (Name / FullName / SymbolRoot / ScripData). */
 const INDEX_NAMES: Record<string, string[]> = {
@@ -71,6 +72,15 @@ export interface ScripRow {
   names: string[]; // upper-cased Name, FullName, SymbolRoot, ScripData
   series: string;
   scripType: string;
+  expiry: string;
+  strikeRate: number | null;
+  tickSize: number | null;
+  lotSize: number | null;
+  qtyLimit: number | null;
+  multiplier: number | null;
+  isin: string;
+  scripData: string;
+  fullName: string;
 }
 
 export function parseScripMaster(csv: string): ScripRow[] {
@@ -84,10 +94,26 @@ export function parseScripMaster(csv: string): ScripRow[] {
   const nameCols = ["Name", "FullName", "SymbolRoot", "ScripData"].map(col).filter((k) => k >= 0);
   const iSeries = col("Series");
   const iType = col("ScripType");
+  const iExpiry = col("Expiry");
+  const iStrike = col("StrikeRate");
+  const iTick = col("TickSize");
+  const iLot = col("LotSize");
+  const iQtyLimit = col("QtyLimit");
+  const iMultiplier = col("Multiplier");
+  const iIsin = col("ISIN");
+  const iScripData = col("ScripData");
+  const iFullName = col("FullName");
   const out: ScripRow[] = [];
   for (const r of rows) {
     const code = Number(r[iCode]);
     if (!Number.isFinite(code) || code <= 0) continue;
+    const numeric = (i: number): number | null => {
+      if (i < 0) return null;
+      const raw = String(r[i] ?? "").trim();
+      if (!raw) return null;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : null;
+    };
     out.push({
       exch: String(r[iEx] ?? "").trim(),
       exchType: String(r[iTy] ?? "").trim().toUpperCase(),
@@ -95,6 +121,15 @@ export function parseScripMaster(csv: string): ScripRow[] {
       names: nameCols.map((k) => String(r[k] ?? "").trim().toUpperCase()).filter(Boolean),
       series: iSeries >= 0 ? String(r[iSeries] ?? "").trim().toUpperCase() : "",
       scripType: iType >= 0 ? String(r[iType] ?? "").trim().toUpperCase() : "",
+      expiry: iExpiry >= 0 ? String(r[iExpiry] ?? "").trim() : "",
+      strikeRate: numeric(iStrike),
+      tickSize: numeric(iTick),
+      lotSize: numeric(iLot),
+      qtyLimit: numeric(iQtyLimit),
+      multiplier: numeric(iMultiplier),
+      isin: iIsin >= 0 ? String(r[iIsin] ?? "").trim().toUpperCase() : "",
+      scripData: iScripData >= 0 ? String(r[iScripData] ?? "").trim().toUpperCase() : "",
+      fullName: iFullName >= 0 ? String(r[iFullName] ?? "").trim() : "",
     });
   }
   return out;
@@ -141,6 +176,63 @@ export function latestCached(dir: string, segment: string): { file: string; ymd:
     .sort((a, b) => (a.m[1] as string).localeCompare(b.m[1] as string));
   const last = hits[hits.length - 1];
   return last ? { file: join(dir, last.f), ymd: last.m[1] as string } : null;
+}
+
+export const FIVEPAISA_SCRIP_SEGMENTS = ["nse_eq", "nse_fo", "bse_eq", "bse_fo", "ncd_fo", "mcx_fo", "all"] as const;
+
+export interface ScripCatalog {
+  rows: ScripRow[];
+  segments: { name: string; rowCount: number; asOfDate: string; usedCache: boolean }[];
+}
+
+/** Load the requested 5paisa instrument segments, keeping cache fallback visible to callers. */
+export async function loadScripCatalog(
+  fp: Pick<FivePaisa, "scripMasterCsv">,
+  cacheDir: string,
+  requested: readonly string[],
+  nowMs: number,
+): Promise<ScripCatalog> {
+  const segments = [...new Set(requested)];
+  if (!segments.length) throw new Error("at least one 5paisa scrip-master segment is required");
+  if (segments.length > 7 || segments.some((s) => !(FIVEPAISA_SCRIP_SEGMENTS as readonly string[]).includes(s))) {
+    throw new Error(`unsupported 5paisa scrip-master segment (supported: ${FIVEPAISA_SCRIP_SEGMENTS.join(", ")})`);
+  }
+
+  const dir = join(cacheDir, "5paisa");
+  mkdirSync(dir, { recursive: true });
+  const today = istYmd(nowMs);
+  const rows = new Map<string, ScripRow>();
+  const summaries: ScripCatalog["segments"] = [];
+
+  for (const segment of segments) {
+    const file = join(dir, `scrips-${segment}-${today}.csv`);
+    let csv: string;
+    let asOfDate = today;
+    let usedCache = false;
+    if (existsSync(file)) csv = readFileSync(file, "utf8");
+    else {
+      try {
+        csv = await fp.scripMasterCsv(segment);
+        writeFileSync(file, csv);
+      } catch (error) {
+        const old = latestCached(dir, segment);
+        if (!old) {
+          const reason = error instanceof Error ? error.message : "unknown error";
+          throw new Error(`5paisa ${segment} scrip master unavailable and no cached copy exists: ${reason}`, { cause: error });
+        }
+        csv = readFileSync(old.file, "utf8");
+        asOfDate = old.ymd;
+        usedCache = true;
+      }
+    }
+
+    const parsed = parseScripMaster(csv);
+    if (!parsed.length) throw new Error(`5paisa ${segment} scrip master contained no valid instruments`);
+    for (const row of parsed) rows.set(`${row.exch}|${row.exchType}|${row.code}`, row);
+    summaries.push({ name: segment, rowCount: parsed.length, asOfDate, usedCache });
+  }
+
+  return { rows: [...rows.values()], segments: summaries };
 }
 
 /**
@@ -229,6 +321,10 @@ export class IndiaBook {
   byToken = new Map<number, string>();
   quotes = new Map<string, QuoteRow>();
   bars = new Map<string, CandleRow>();
+  private intradayBars = new Map<string, CandleRow>();
+  private dirtyIntraday = new Set<string>();
+  private volumeBaseline = new Map<string, { day: string; bucket: number; total: number }>();
+  private lastMarketTickMs = new Map<string, number>();
   lastTickMs = new Map<string, number>();
   dirty = new Set<string>();
   vixHist: [string, number][] = [];
@@ -242,12 +338,22 @@ export class IndiaBook {
     const sym = t.Token !== undefined ? this.byToken.get(t.Token) : undefined;
     if (!sym) return;
     const last = Number(t.LastRate);
-    if (!(last > 0)) return;
-    const pc = Number(t.PClose) > 0 ? Number(t.PClose) : null;
+    if (!Number.isFinite(last) || last <= 0) return;
     const tickMs = parseNetDate(t.TickDt);
-    // stamp with our clock (the push time is what staleness means to users); ignore stale replays
-    const asOfMs = tickMs && Math.abs(nowMs - tickMs) < 6 * 3600_000 ? Math.min(nowMs, Math.max(tickMs, nowMs - 5000)) : nowMs;
-    const pos = (x: unknown) => (Number(x) > 0 ? Number(x) : null);
+    if (tickMs === null || tickMs > nowMs || nowMs - tickMs > MAX_LIVE_QUOTE_AGE_MS) return;
+    if (tickMs < (this.lastMarketTickMs.get(sym) ?? 0)) return;
+    this.lastMarketTickMs.set(sym, tickMs);
+    const previousClose = Number(t.PClose);
+    const pc = Number.isFinite(previousClose) && previousClose > 0 ? previousClose : null;
+    const pos = (x: unknown) => {
+      const value = Number(x);
+      return Number.isFinite(value) && value > 0 ? value : null;
+    };
+    const nonNegative = (x: unknown) => {
+      const value = Number(x);
+      return Number.isFinite(value) && value >= 0 ? value : null;
+    };
+    const volume = nonNegative(t.TotalQty);
     const q: QuoteRow = {
       symbol: sym,
       price: last,
@@ -256,24 +362,58 @@ export class IndiaBook {
       dayOpen: pos(t.OpenRate),
       dayHigh: pos(t.High),
       dayLow: pos(t.Low),
-      volume: Number(t.TotalQty) >= 0 ? Number(t.TotalQty) : null,
+      volume: volume || null,
       bid: pos(t.BidRate),
       ask: pos(t.OffRate),
-      bidSize: Number(t.BidQty) >= 0 ? Number(t.BidQty) : null,
-      askSize: Number(t.OffQty) >= 0 ? Number(t.OffQty) : null,
-      asOf: new Date(asOfMs).toISOString(),
+      bidSize: nonNegative(t.BidQty),
+      askSize: nonNegative(t.OffQty),
+      asOf: new Date(tickMs).toISOString(),
       source: "5paisa",
     };
     this.quotes.set(sym, q);
     this.lastTickMs.set(sym, nowMs);
     this.dirty.add(sym);
     if (sym === VIX) return;
+    const day = istYmd(tickMs);
+    const bucket = Math.floor(tickMs / 900_000) * 900;
+    const baseline = this.volumeBaseline.get(sym);
+    const barVolume = volume !== null && baseline?.day === day && baseline.bucket === bucket && volume >= baseline.total
+      ? volume - baseline.total
+      : 0;
+    if (volume !== null) this.volumeBaseline.set(sym, { day, bucket, total: volume });
+    const key = `${sym}|${bucket}`;
+    const previous = this.intradayBars.get(key);
+    this.intradayBars.set(key, previous
+      ? { ...previous, h: Math.max(previous.h, last), l: Math.min(previous.l, last), c: last, v: previous.v + barVolume }
+      : { symbol: sym, tf: "15m", t: bucket, o: last, h: last, l: last, c: last, v: barVolume });
+    this.dirtyIntraday.add(key);
+    if (this.intradayBars.size > 5000) {
+      const oldest = this.intradayBars.keys().next().value as string | undefined;
+      if (oldest) {
+        this.intradayBars.delete(oldest);
+        this.dirtyIntraday.delete(oldest);
+      }
+    }
     // today's forming daily bar (the engine only evaluates completed bars; the lifecycle uses its
     // high/low so a stop or target touched intraday resolves even between pushes)
     const o = pos(t.OpenRate);
     const h = Math.max(pos(t.High) ?? last, last);
     const l = Math.min(pos(t.Low) ?? last, last);
-    if (o) this.bars.set(sym, { symbol: sym, tf: "1D", t: dayT(istYmd(nowMs)), o, h: Math.max(h, o), l: Math.min(l, o), c: last, v: Number(t.TotalQty) >= 0 ? Number(t.TotalQty) : 0 });
+    if (o) this.bars.set(sym, { symbol: sym, tf: "1D", t: dayT(istYmd(nowMs)), o, h: Math.max(h, o), l: Math.min(l, o), c: last, v: volume ?? 0 });
+  }
+
+  pendingIntradayCandles(): CandleRow[] {
+    return [...this.dirtyIntraday].flatMap((key) => {
+      const bar = this.intradayBars.get(key);
+      return bar ? [bar] : [];
+    });
+  }
+
+  acknowledgeIntradayCandles(sent: CandleRow[]): void {
+    for (const bar of sent) {
+      const key = `${bar.symbol}|${bar.t}`;
+      if (this.intradayBars.get(key) === bar) this.dirtyIntraday.delete(key);
+    }
   }
 
   /** Symbols without a websocket tick for `quietMs` (candidates for the REST fallback). */
@@ -284,7 +424,13 @@ export class IndiaBook {
   takeQuotes(all: boolean, nowIso: string): QuoteRow[] {
     const syms = all ? [...this.quotes.keys()] : [...this.dirty];
     this.dirty.clear();
-    // a heartbeat re-push keeps asOf honest: the value is unchanged but was confirmed now
-    return syms.map((s) => this.quotes.get(s)).filter((q): q is QuoteRow => !!q).map((q) => (all ? { ...q, asOf: nowIso } : q));
+    const nowMs = Date.parse(nowIso);
+    return syms
+      .map((s) => this.quotes.get(s))
+      .filter((q): q is QuoteRow => {
+        if (!q) return false;
+        const ageMs = nowMs - Date.parse(q.asOf);
+        return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= MAX_LIVE_QUOTE_AGE_MS;
+      });
   }
 }

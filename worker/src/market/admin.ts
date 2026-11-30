@@ -3,7 +3,7 @@
 import type { Env } from "../env";
 import type { AdminSignalRow, EngineHealth, Freshness, SignalStatus, SourceHealth, StrategyRow } from "./types";
 import { MARKET_IDS, SOURCES, STRATEGIES } from "./instruments";
-import { d1Db, stmt } from "./store";
+import { d1Db, ledgerHeadStmt, stmt } from "./store";
 import { holdSignal, invalidateSignalRow } from "./service";
 import { dispatchOutbox } from "./outbox";
 import { runMarketCycle } from "../cron";
@@ -16,7 +16,7 @@ export async function engineHealth(env: Env): Promise<EngineHealth> {
     stmt(`SELECT source, ok, last_success_at, last_error, last_run_at FROM source_health ORDER BY source`),
     stmt(`SELECT as_of FROM snapshots WHERE key = 'meta:engine_run'`),
     stmt(`SELECT COUNT(*) AS n FROM live_signals WHERE status IN ('pending', 'active', 't1_hit')`),
-    stmt(`SELECT COUNT(*) AS n FROM live_ledger`),
+    ledgerHeadStmt(),
   ]);
   const now = Date.now();
   const sources: SourceHealth[] = (src ?? []).map((r) => {
@@ -34,7 +34,7 @@ export async function engineHealth(env: Env): Promise<EngineHealth> {
     sources,
     lastRunAt: run?.[0] ? String(run[0].as_of) : null,
     liveSignals: Number(open?.[0]?.n ?? 0),
-    ledgerEntries: Number(led?.[0]?.n ?? 0),
+    ledgerEntries: Number(led?.[0]?.seq ?? 0),
   };
 }
 

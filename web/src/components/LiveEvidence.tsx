@@ -211,7 +211,8 @@ function FlowLive({ inst }: { inst: Instrument }) {
 
 /* ---------------- derivatives ---------------- */
 function DerivLive({ inst }: { inst: Instrument }) {
-  const q = useApi<DerivativesRes>(`mkt:deriv:${inst.symbol}`, () => marketApi.derivatives(inst.symbol), { refreshMs: 60_000, staleMs: 30_000 });
+  const indexDerivatives = inst.symbol === "NIFTY" || inst.symbol === "BANKNIFTY";
+  const q = useApi<DerivativesRes>(`mkt:deriv:${inst.symbol}`, () => marketApi.derivatives(inst.symbol), { refreshMs: indexDerivatives ? 5_000 : 60_000, staleMs: 30_000 });
   const t = useTick(inst.symbol);
   if (q.error && !q.data) return <Failed err={q.error} retry={() => void q.reload()} />;
   if (!q.data) return <Loading what="derivatives" />;
@@ -228,8 +229,23 @@ function DerivLive({ inst }: { inst: Instrument }) {
   const pcr = n(d.pcr);
   const bu = d.buildUp;
   const ext = d as DerivativesRes & { pcrVolume?: number | null; skew?: number | null; lotSize?: number | null; tradeDate?: string | null; convention?: string };
+  const oiAvailable = ext.oiAvailable !== false;
+  const coverage = ext.quoteCoverage;
+  const partialCoverage = !!coverage && coverage.selected !== coverage.listed;
   return (
     <>
+      {coverage && (
+        <p className="ev__fine">
+          Live option quotes: {coverage.live}/{coverage.selected} selected contracts ({coverage.listed} listed for expiry); oldest included quote {coverage.oldestQuoteAgeSec.toFixed(1)}s;{" "}
+          {partialCoverage
+            ? `near-spot subset only; selected-contract OI is ${oiAvailable ? "available" : "incomplete"}; full-expiry PCR, max pain, and walls are withheld. Greeks unavailable.`
+            : oiAvailable
+              ? "open interest available; Greeks unavailable."
+              : "open interest coverage incomplete; OI analytics are withheld. Greeks unavailable."}
+        </p>
+      )}
+      {ext.stale && <p className="ev__fine c-short">5paisa derivatives feed is stale ({ext.ageSec ?? "?"}s); do not use this snapshot for a new decision.</p>}
+      {ext.futuresMarket && <p className="ev__fine">Nearest future · expiry {ext.futuresMarket.expiry} · LTP {ltp(ext.futuresMarket.price)} · bid {ltp(ext.futuresMarket.bid)} · ask {ltp(ext.futuresMarket.ask)} · OI {ext.futuresMarket.openInterest === null ? "—" : fmtCompact(ext.futuresMarket.openInterest)}</p>}
       <dl className="stat-grid stat-grid--4 mono ev__stats">
         <div>
           <dt>PCR (OI)</dt>
@@ -306,8 +322,8 @@ function DerivLive({ inst }: { inst: Instrument }) {
                   return (
                     <tr key={r.strike} className={atm ? "is-atm" : ""}>
                       <td className={`ochain__oi ochain__oi--call r ${itmCall ? "is-itm" : ""}`}>
-                        <i style={{ width: `${((r.callOI ?? 0) / maxOI) * 100}%` }} />
-                        <span>{oi(r.callOI)}</span>
+                        <i style={{ width: `${((oiAvailable ? r.callOI ?? 0 : 0) / maxOI) * 100}%` }} />
+                        <span>{oiAvailable ? oi(r.callOI) : "—"}</span>
                       </td>
                       <td className="r">{doi(r.callDOI)}</td>
                       <td className="r t2">{iv(r.callIV)}</td>
@@ -320,8 +336,8 @@ function DerivLive({ inst }: { inst: Instrument }) {
                       <td className="t2">{iv(r.putIV)}</td>
                       <td>{doi(r.putDOI)}</td>
                       <td className={`ochain__oi ochain__oi--put ${r.strike > spot ? "is-itm" : ""}`}>
-                        <i style={{ width: `${((r.putOI ?? 0) / maxOI) * 100}%` }} />
-                        <span>{oi(r.putOI)}</span>
+                        <i style={{ width: `${((oiAvailable ? r.putOI ?? 0 : 0) / maxOI) * 100}%` }} />
+                        <span>{oiAvailable ? oi(r.putOI) : "—"}</span>
                       </td>
                     </tr>
                   );

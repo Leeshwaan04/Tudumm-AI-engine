@@ -4,9 +4,10 @@ import type { Env } from "../env";
 import { json, safeEqual } from "../lib/edge";
 import { BY_SYMBOL, SOURCES } from "./instruments";
 import type { CandleRow, CandleTf, QuoteRow, SnapshotRow, SourceId } from "./types";
-import { d1Db, healthStmts, pruneCandles, upsertCandles, upsertQuotes, upsertSnapshots } from "./store";
+import { d1Db, healthStmts, pruneCandles, stmt, upsertCandles, upsertQuotes, upsertSnapshots } from "./store";
 import { readFlag, runCycle } from "./service";
 import { dispatchOutbox, dispatchPrices } from "./outbox";
+import { marketUnavailable } from "./http";
 
 const TFS = new Set<CandleTf>(["15m", "1H", "4H", "1D", "1W"]);
 const SRC = new Set<string>(SOURCES.map((s) => s.id));
@@ -89,23 +90,47 @@ export async function handleIngest(request: Request, env: Env, _ctx: ExecutionCo
   }
   const db = d1Db(env.DB);
   const pairs = [...new Map(candles.map((c) => [`${c.symbol}|${c.tf}`, { symbol: c.symbol, tf: c.tf }])).values()];
-  await db.write([
-    ...upsertCandles(candles),
-    ...(candles.length ? pruneCandles(pairs, 400) : []),
-    ...upsertQuotes(quotes, nowIso),
-    ...upsertSnapshots(snaps, nowIso),
-    ...healthStmts(health, nowIso),
-  ]);
+  try {
+    await db.write([
+      ...upsertCandles(candles),
+      // prune only after large batches (backfills); live pushes re-upsert the same forming bars
+      ...(candles.length > 20 ? pruneCandles(pairs, 400) : []),
+      ...upsertQuotes(quotes, nowIso),
+      ...upsertSnapshots(snaps, nowIso),
+      ...healthStmts(health, nowIso),
+    ]);
+  } catch (e) {
+    return marketUnavailable(e, "ingest database write failed");
+  }
   // runEngine: evaluate those symbols (new completed bars) + step every open call. lifecycle: only step
   // open calls against the fresh quotes (the live runner sends this with every quote push, so entries,
   // stops and targets resolve within seconds instead of on the next 15-minute cron).
   let engine: unknown = null;
+  if (!runEngine.length && lifecycle) {
+    // Lifecycle-only push: step calls only if one of the pushed instruments has an open call. Most
+    // pushes (e.g. crypto while every open call is on NSE) then cost one tiny indexed read.
+    try {
+      const [open] = await db.read([stmt(`SELECT symbol FROM live_signals WHERE status IN ('pending', 'active', 't1_hit')`)]);
+      const openSyms = new Set((open ?? []).map((r) => String(r.symbol)));
+      const touched = [...quotes.map((q) => q.symbol), ...candles.map((c) => c.symbol)].some((s) => openSyms.has(s));
+      if (!touched) {
+        await dispatchPrices(env, db, Object.fromEntries(quotes.filter((q) => BY_SYMBOL.has(q.symbol)).map((q) => [q.symbol, q.price])));
+        return json({ ok: true, wrote: { candles: candles.length, quotes: quotes.length, snapshots: snaps.length, health: health.length }, engine: null });
+      }
+    } catch (e) {
+      return marketUnavailable(e, "ingest lifecycle check failed");
+    }
+  }
   if (runEngine.length || lifecycle) {
-    const requireApproval = await readFlag(db, "require_signal_approval", false);
-    const memQuotes = Object.fromEntries(quotes.map((q) => [q.symbol, { price: q.price, prevClose: q.prevClose, asOf: q.asOf }]));
-    engine = await runCycle(db, { now, runBy: "ingest", evaluate: runEngine, memQuotes, requireApproval });
-    await dispatchOutbox(env, db);
-    await dispatchPrices(env, db, Object.fromEntries(quotes.filter((q) => BY_SYMBOL.has(q.symbol)).map((q) => [q.symbol, q.price])));
+    try {
+      const requireApproval = await readFlag(db, "require_signal_approval", false);
+      const memQuotes = Object.fromEntries(quotes.map((q) => [q.symbol, { price: q.price, prevClose: q.prevClose, asOf: q.asOf }]));
+      engine = await runCycle(db, { now, runBy: "ingest", evaluate: runEngine, memQuotes, requireApproval });
+      await dispatchOutbox(env, db);
+      await dispatchPrices(env, db, Object.fromEntries(quotes.filter((q) => BY_SYMBOL.has(q.symbol)).map((q) => [q.symbol, q.price])));
+    } catch (e) {
+      return marketUnavailable(e, "ingest lifecycle processing failed");
+    }
   }
   return json({ ok: true, wrote: { candles: candles.length, quotes: quotes.length, snapshots: snaps.length, health: health.length }, engine });
 }

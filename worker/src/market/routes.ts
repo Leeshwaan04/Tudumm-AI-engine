@@ -2,12 +2,13 @@
 import type { Env } from "../env";
 import { json } from "../lib/edge";
 import { resolveSymbol, SOURCES } from "./instruments";
-import { d1Db, stmt } from "./store";
+import { d1Db, ledgerHeadStmt, stmt } from "./store";
 import type { MarketDb } from "./store";
 import { buildUniverse, ledgerOut, publicSignal } from "./universe";
 import { candlesView, contextView, depthView, derivativesView, fundamentalsView } from "./views";
 import { engineHealth } from "./admin";
 import { handleIngest } from "./ingest";
+import { marketUnavailable } from "./http";
 import type { SignalRow } from "./service";
 import { parseJson } from "./store";
 
@@ -36,7 +37,12 @@ async function cached(request: Request, ctx: ExecutionContext, maxAge: number, b
       /* ignore */
     }
   }
-  const body = await build();
+  let body: unknown;
+  try {
+    body = await build();
+  } catch (e) {
+    return marketUnavailable(e, "market route query failed");
+  }
   const res = json(body, { "Cache-Control": `public, max-age=${maxAge}` });
   if (cache) {
     try {
@@ -62,8 +68,8 @@ export async function handleMarket(request: Request, env: Env, ctx: ExecutionCon
   try {
     switch (route) {
       case "universe":
-        // 3 s: live quotes arrive every few seconds; the shared edge cache still bounds D1 reads under load
-        return cached(request, ctx, 3, () => buildUniverse(db));
+        // Keep the live universe responsive while avoiding a D1 scan on every 5 s client poll.
+        return cached(request, ctx, 10, () => buildUniverse(db));
       case "sources":
         return cached(request, ctx, 60, async () => {
           const h = await engineHealth(env);
@@ -96,24 +102,23 @@ export async function handleMarket(request: Request, env: Env, ctx: ExecutionCon
         });
       case "ledger/head":
         return cached(request, ctx, 15, async () => {
-          const [rows] = await db.read([stmt(`SELECT COUNT(*) AS n, MAX(seq) AS s FROM live_ledger`)]);
-          const n = Number(rows?.[0]?.n ?? 0);
-          const [h] = await db.read([stmt(`SELECT hash, at FROM live_ledger ORDER BY seq DESC LIMIT 1`)]);
-          return { count: n, headSeq: n ? Number(rows?.[0]?.s) : 0, headHash: h?.[0] ? String(h[0].hash) : "0".repeat(64), asOf: h?.[0] ? String(h[0].at) : null };
+          const [head] = await db.read([ledgerHeadStmt()]);
+          const row = head?.[0];
+          const headSeq = Number(row?.seq ?? 0);
+          return { count: headSeq, headSeq, headHash: row ? String(row.hash) : "0".repeat(64), asOf: row ? String(row.at) : null };
         });
       case "ledger": {
         const cursor = intParam(p.get("cursor"), 0, 0, 1e9);
         const limit = intParam(p.get("limit"), 100, 1, 500);
         if (cursor === null || limit === null) return bad("cursor must be an integer >= 0; limit 1..500");
         return cached(request, ctx, 30, async () => {
-          const [rows, cnt, head] = await db.read([
+          const [rows, head] = await db.read([
             stmt(`SELECT * FROM live_ledger WHERE seq > ? ORDER BY seq LIMIT ?`, cursor, limit + 1),
-            stmt(`SELECT COUNT(*) AS n FROM live_ledger`),
-            stmt(`SELECT hash FROM live_ledger ORDER BY seq DESC LIMIT 1`),
+            ledgerHeadStmt(),
           ]);
           const entries = (rows ?? []).slice(0, limit).map(ledgerOut);
           const more = (rows ?? []).length > limit;
-          return { entries, nextCursor: more && entries.length ? (entries[entries.length - 1]?.seq ?? null) : null, count: Number(cnt?.[0]?.n ?? 0), headHash: head?.[0] ? String(head[0].hash) : "0".repeat(64) };
+          return { entries, nextCursor: more && entries.length ? (entries[entries.length - 1]?.seq ?? null) : null, count: Number(head?.[0]?.seq ?? 0), headHash: head?.[0] ? String(head[0].hash) : "0".repeat(64) };
         });
       }
       case "signal": {
@@ -143,7 +148,7 @@ export async function handleMarket(request: Request, env: Env, ctx: ExecutionCon
       case "depth":
         return cached(request, ctx, 5, () => depthView(db, inst));
       case "derivatives":
-        return cached(request, ctx, 60, () => derivativesView(db, inst));
+        return cached(request, ctx, inst.market === "IN" ? 5 : 60, () => derivativesView(db, inst));
       case "fundamentals":
         return cached(request, ctx, 300, () => fundamentalsView(db, inst));
       case "context":
@@ -151,7 +156,6 @@ export async function handleMarket(request: Request, env: Env, ctx: ExecutionCon
     }
     return null;
   } catch (e) {
-    console.error("market route error", route, e instanceof Error ? e.message : "error");
-    return json({ error: "market_unavailable", detail: "The market store isn't ready (has 0002_market.sql been applied?)." }, {}, 503);
+    return marketUnavailable(e, `market route ${route} failed`);
   }
 }

@@ -4,11 +4,12 @@ import "../lib/register.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { base32Decode, totp } from "./totp.ts";
-import { IndiaBook, dayT, istYmd, latestCached, loadScrips, parseScripMaster, resolveScrips, vixSnapshot } from "./india.ts";
+import { IndiaBook, dayT, istYmd, latestCached, loadScripCatalog, loadScrips, parseScripMaster, resolveScrips, vixSnapshot } from "./india.ts";
 import { mkdtempSync, writeFileSync as wf } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as pj } from "node:path";
-import { feedUrlFor, parseNetDate } from "./fivepaisa.ts";
+const { IndiaDerivativesBook, selectNseIndexDerivatives } = await import("./derivatives.ts");
+import { feedUrlFor, parseFeedMessage, parseNetDate } from "./fivepaisa.ts";
 
 // RFC 6238 appendix B, SHA-1 seed "12345678901234567890" (base32 GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ); 6-digit = last 6 of the 8-digit values
 const SEED = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -41,12 +42,25 @@ const CSV = [
   "N,C,999920005,BANKNIFTY,1980-01-01 00:00:00,EQ,0,NIFTY BANK,0.05,1,0,1,BANKNIFTY,N,,BANKNIFTY,",
   "N,C,999920019,INDIAVIX,1980-01-01 00:00:00,EQ,0,INDIA VIX,0.05,1,0,1,INDIAVIX,N,,INDIAVIX,",
   "N,D,35001,NIFTY,2026-11-26 00:00:00,XX,0,NIFTY 26 Nov 2026,0.05,75,0,1,NIFTY,N,,NIFTY_20261126,",
+  "N,D,35002,NIFTY,2026-11-26 00:00:00,CE,22000,NIFTY 26 Nov 2026 CE 22000,0.05,75,1800,1,NIFTY,N,,NIFTY_20261126_CE_22000,",
 ].join("\r\n");
 
-test("scrip master: parses quoted CSV and resolves the India universe + VIX", () => {
+test("scrip master: parses cash and F&O metadata and resolves the India universe + VIX", () => {
   const rows = parseScripMaster(CSV);
-  assert.equal(rows.length, 11);
+  assert.equal(rows.length, 12);
   assert.equal(rows[0]?.names.includes("RELIANCE INDUSTRIES, LTD"), true);
+  assert.equal(rows[0]?.isin, "INE002A01018");
+  assert.equal(rows[0]?.tickSize, 0.05);
+  assert.equal(rows[0]?.lotSize, 1);
+  const future = rows.find((r) => r.code === 35001);
+  assert.equal(future?.expiry, "2026-11-26 00:00:00");
+  assert.equal(future?.scripData, "NIFTY_20261126");
+  assert.equal(future?.lotSize, 75);
+  const option = rows.find((r) => r.code === 35002);
+  assert.equal(option?.scripType, "CE");
+  assert.equal(option?.strikeRate, 22000);
+  assert.equal(option?.qtyLimit, 1800);
+  assert.equal(option?.scripData, "NIFTY_20261126_CE_22000");
   const { map, notes } = resolveScrips(rows, {});
   assert.deepEqual(Object.fromEntries([...map].map(([k, v]) => [k, v.code])), {
     NIFTY: 999920000, BANKNIFTY: 999920005, RELIANCE: 2885, HDFCBANK: 1333, TCS: 11536, INFY: 1594, ICICIBANK: 4963, SBIN: 3045, INDIAVIX: 999920019,
@@ -66,12 +80,152 @@ test("scrip master: overrides win; unknown index falls back with a visible note;
   assert.throws(() => parseScripMaster("foo,bar\n1,2"), /unexpected header/);
 });
 
+test("scrip catalog: loads multiple 5paisa segments, deduplicates requests, and reports cache fallback", async () => {
+  const root = mkdtempSync(pj(tmpdir(), "tudumm-catalog-"));
+  const lines = CSV.split(/\r?\n/);
+  const header = lines[0] as string;
+  const cashCsv = [header, ...lines.slice(1).filter((line) => line.startsWith("N,C,"))].join("\n");
+  const foCsv = [header, ...lines.slice(1).filter((line) => line.startsWith("N,D,"))].join("\n");
+  const calls: string[] = [];
+  const first = await loadScripCatalog(
+    { scripMasterCsv: async (segment) => {
+      calls.push(segment);
+      return segment === "nse_eq" ? cashCsv : foCsv;
+    } },
+    root,
+    ["nse_eq", "nse_fo", "nse_fo"],
+    Date.UTC(2026, 10, 11, 18, 40),
+  );
+  assert.deepEqual(calls, ["nse_eq", "nse_fo"]);
+  assert.equal(first.rows.length, 12);
+  assert.deepEqual(first.segments.map((s) => [s.name, s.rowCount, s.usedCache]), [["nse_eq", 10, false], ["nse_fo", 2, false]]);
+
+  const cached = await loadScripCatalog(
+    { scripMasterCsv: async () => { throw new Error("offline"); } },
+    root,
+    ["nse_eq"],
+    Date.UTC(2026, 10, 12, 18, 40),
+  );
+  assert.equal(cached.segments[0]?.asOfDate, "2026-11-12");
+  assert.equal(cached.segments[0]?.usedCache, true);
+  assert.equal(cached.rows.length, 10);
+});
+
+test("NSE index derivatives: selects nearest expiries and publishes fresh 5paisa option/future prices", () => {
+  const now = Date.UTC(2026, 10, 13, 5, 0);
+  const contracts = selectNseIndexDerivatives(parseScripMaster(CSV), now, new Map([["NIFTY", 22050]]));
+  assert.deepEqual(contracts.map((c) => [c.kind, c.expiry, c.scrip.code]), [
+    ["option", "2026-11-26", 35002],
+    ["future", "2026-11-26", 35001],
+  ]);
+  const invalidBook = new IndiaDerivativesBook(contracts);
+  invalidBook.apply([{ Token: 35002, LastRate: 150, TickDt: "/Date(-62135596800000)/" }], now);
+  assert.equal(invalidBook.takeSnapshots(new Map(), now).length, 0);
+
+  const book = new IndiaDerivativesBook(contracts);
+  const tickDt = `/Date(${now})/`;
+  book.apply([
+    { Token: 35002, LastRate: 150, TotalQty: 1234, TickDt: tickDt },
+    { Token: 35001, LastRate: 22100, BidRate: 22099, OffRate: 22101, TotalQty: 456, TickDt: tickDt },
+  ], now);
+  const snapshots = book.takeSnapshots(new Map([["NIFTY", {
+    symbol: "NIFTY", price: 22050, prevClose: 22000, changePct: 0.227,
+    asOf: new Date(now).toISOString(), source: "5paisa",
+  }]]), now);
+  assert.equal(snapshots.length, 1);
+  const chain = snapshots[0]?.json as {
+    pcr: number | null;
+    maxPain: number | null;
+    oiAvailable: boolean;
+    quoteCoverage: { selected: number; listed: number; live: number; oldestQuoteAgeSec: number };
+    futuresMarket: { price: number; bid: number | null; ask: number | null } | null;
+    rows: { callLTP: number | null }[];
+  };
+  assert.equal(chain.oiAvailable, false);
+  assert.equal(chain.pcr, null);
+  assert.equal(chain.maxPain, null);
+  assert.deepEqual(chain.quoteCoverage, { selected: 1, listed: 1, live: 1, oldestQuoteAgeSec: 0 });
+  assert.deepEqual(chain.futuresMarket && [chain.futuresMarket.price, chain.futuresMarket.bid, chain.futuresMarket.ask], [22100, 22099, 22101]);
+  assert.equal(chain.rows[0]?.callLTP, 150);
+
+  const spotsAt = (time: number) => new Map([["NIFTY", {
+    symbol: "NIFTY", price: 22050, prevClose: 22000, changePct: 0.227,
+    asOf: new Date(time).toISOString(), source: "5paisa" as const,
+  }]]);
+  book.applyOpenInterest([{ Token: 35002, OpenInterest: 100 }], now + 1000);
+  book.apply([{ Token: 35002, LastRate: 151, TickDt: `/Date(${now + 1000})/` }], now + 1000);
+  const withOi = book.takeSnapshots(spotsAt(now + 1000), now + 1000)[0]?.json as typeof chain;
+  assert.equal(withOi.oiAvailable, true);
+
+  const afterOiStales = now + 61_001;
+  book.apply([{ Token: 35002, LastRate: 152, TickDt: `/Date(${afterOiStales})/` }], afterOiStales);
+  const staleOi = book.takeSnapshots(spotsAt(afterOiStales), afterOiStales)[0]?.json as typeof chain;
+  assert.equal(staleOi.oiAvailable, false);
+  assert.equal(staleOi.pcr, null);
+});
+
+test("NSE index derivatives: bounds near-ATM subscriptions and withholds partial-expiry OI analytics", () => {
+  const now = Date.UTC(2026, 10, 13, 5, 0);
+  const generated = Array.from({ length: 120 }, (_, i) => {
+    const strike = 18025 + i * 50;
+    return (["CE", "PE"] as const).map((type, side) =>
+      `N,D,${40000 + i * 2 + side},NIFTY,2026-11-26 00:00:00,${type},${strike},NIFTY 26 Nov 2026 ${type} ${strike},0.05,75,0,1,NIFTY,N,,NIFTY_20261126_${type}_${strike},`
+    );
+  }).flat();
+  const rows = parseScripMaster(`${CSV}\r\n${generated.join("\r\n")}`);
+  const contracts = selectNseIndexDerivatives(rows, now, new Map([["NIFTY", 22000]]));
+  const options = contracts.filter((c) => c.kind === "option");
+  assert.equal(options.length, 99);
+  assert.equal(options[0]?.listedOptionCount, 241);
+  assert.ok(contracts.length < 500);
+  assert.ok(options.every((c) => Math.abs((c.strike ?? 0) - 22000) <= 1250));
+
+  const book = new IndiaDerivativesBook(contracts);
+  const nowIso = new Date(now).toISOString();
+  book.apply([{ Token: options[0]!.scrip.code, LastRate: 150, TickDt: `/Date(${now})/` }], now);
+  book.applyOpenInterest(options.map((c) => ({ Token: c.scrip.code, OpenInterest: 100 })), now);
+  const snapshot = book.takeSnapshots(new Map([["NIFTY", {
+    symbol: "NIFTY", price: 22000, prevClose: 21900, changePct: 0.456,
+    asOf: nowIso, source: "5paisa" as const,
+  }]]), now)[0]?.json as {
+    pcr: number | null;
+    maxPain: number | null;
+    callWall: number | null;
+    putWall: number | null;
+    oiAvailable: boolean;
+    quoteCoverage: { selected: number; listed: number; live: number; oldestQuoteAgeSec: number };
+  };
+  assert.equal(snapshot.oiAvailable, true);
+  assert.deepEqual(snapshot.quoteCoverage, { selected: 99, listed: 241, live: 1, oldestQuoteAgeSec: 0 });
+  assert.equal(snapshot.pcr, null);
+  assert.equal(snapshot.maxPain, null);
+  assert.equal(snapshot.callWall, null);
+  assert.equal(snapshot.putWall, null);
+});
+
+test("5paisa feed: parses quote and OI packets independently and rejects malformed rows", () => {
+  const parsed = parseFeedMessage(JSON.stringify([
+    { Exch: "N", ExchType: "D", Token: 35002, LastRate: 150, TotalQty: 1234, TickDt: "/Date(1794546000000)/" },
+    { Exch: "N", ExchType: "D", Token: 35002, OpenInterest: 9876, DayHiOI: 10000, DayLoOI: 9000 },
+    { Token: "invalid", LastRate: 1, OpenInterest: 1 },
+    { Token: 35003, LastRate: "not-a-number", OpenInterest: null },
+  ]));
+  assert.deepEqual(parsed.ticks, [{
+    Exch: "N", ExchType: "D", Token: 35002, LastRate: 150, LastQty: undefined, TotalQty: 1234,
+    High: undefined, Low: undefined, OpenRate: undefined, PClose: undefined, AvgRate: undefined,
+    BidQty: undefined, BidRate: undefined, OffQty: undefined, OffRate: undefined, ChgPcnt: undefined,
+    TickDt: "/Date(1794546000000)/",
+  }]);
+  assert.deepEqual(parsed.openInterest, [{ Token: 35002, OpenInterest: 9876, DayHiOI: 10000, DayLoOI: 9000 }]);
+  assert.throws(() => parseFeedMessage("not json"), SyntaxError);
+});
+
 test("ticks: quote fields, forming daily bar, VIX has no bar, unknown tokens ignored", () => {
   const book = new IndiaBook();
   book.setScrips(new Map([["SBIN", { exch: "N", exchType: "C", code: 3045 }], ["INDIAVIX", { exch: "N", exchType: "C", code: 999920019 }]]));
   const now = Date.UTC(2026, 10, 11, 6, 0, 0); // 11:30 IST
   book.apply({ Token: 3045, LastRate: 812.5, PClose: 800, OpenRate: 805, High: 815, Low: 801, TotalQty: 123456, BidRate: 812.45, OffRate: 812.55, BidQty: 10, OffQty: 20, TickDt: `/Date(${now - 1000}+0530)/` }, now);
-  book.apply({ Token: 999920019, LastRate: 13.2, PClose: 13.0, OpenRate: 13.1, High: 13.4, Low: 12.9 }, now);
+  book.apply({ Token: 999920019, LastRate: 13.2, PClose: 13.0, OpenRate: 13.1, High: 13.4, Low: 12.9, TickDt: `/Date(${now})/` }, now);
   book.apply({ Token: 1, LastRate: 1 }, now);
   book.apply({ Token: 3045, LastRate: 0 }, now); // ignored: no price
   const q = book.quotes.get("SBIN");
@@ -82,18 +236,52 @@ test("ticks: quote fields, forming daily bar, VIX has no bar, unknown tokens ign
   assert.deepEqual(book.bars.get("SBIN"), { symbol: "SBIN", tf: "1D", t: dayT("2026-11-11"), o: 805, h: 815, l: 801, c: 812.5, v: 123456 });
   assert.equal(book.bars.has("INDIAVIX"), false);
   assert.equal(book.quotes.size, 2);
-  assert.deepEqual(book.takeQuotes(false, "x").map((x) => x.symbol).sort(), ["INDIAVIX", "SBIN"]);
-  assert.equal(book.takeQuotes(false, "x").length, 0, "dirty set clears after a push");
-  assert.equal(book.takeQuotes(true, "2026-11-11T06:01:00.000Z")[0]?.asOf, "2026-11-11T06:01:00.000Z", "heartbeat re-stamps asOf");
+  assert.deepEqual(book.takeQuotes(false, new Date(now).toISOString()).map((x) => x.symbol).sort(), ["INDIAVIX", "SBIN"]);
+  assert.equal(book.takeQuotes(false, new Date(now).toISOString()).length, 0, "dirty set clears after a push");
+  const heartbeat = book.takeQuotes(true, new Date(now + 60_000).toISOString());
+  assert.equal(heartbeat.find((q) => q.symbol === "SBIN")?.asOf, new Date(now - 1000).toISOString(), "heartbeat preserves the provider timestamp");
+  assert.equal(book.takeQuotes(true, new Date(now + 121_000).toISOString()).length, 0, "stale quotes are omitted from heartbeats");
   assert.deepEqual(book.quiet(now + 30_000, 20_000).sort(), ["INDIAVIX", "SBIN"]);
 });
 
-test("ticks: an old replayed TickDt is clamped to the push clock", () => {
+test("ticks: aggregates 5paisa ticks into retry-safe 15-minute cash candles with delta volume", () => {
+  const book = new IndiaBook();
+  book.setScrips(new Map([["SBIN", { exch: "N", exchType: "C", code: 3045 }]]));
+  const open = Date.UTC(2026, 10, 13, 3, 45);
+  const tick = (offset: number, price: number, volume: number) => {
+    const at = open + offset;
+    book.apply({ Token: 3045, LastRate: price, OpenRate: 800, TotalQty: volume, TickDt: `/Date(${at})/` }, at);
+  };
+  tick(1_000, 800, 100);
+  tick(60_000, 802, 150);
+  const first = book.pendingIntradayCandles();
+  assert.deepEqual(first, [{ symbol: "SBIN", tf: "15m", t: open / 1000, o: 800, h: 802, l: 800, c: 802, v: 50 }]);
+  tick(90_000, 803, 175);
+  book.acknowledgeIntradayCandles(first);
+  assert.equal(book.pendingIntradayCandles()[0]?.c, 803, "an older in-flight candle must not acknowledge a newer tick");
+  book.acknowledgeIntradayCandles(book.pendingIntradayCandles());
+  assert.equal(book.pendingIntradayCandles().length, 0);
+
+  tick(15 * 60_000 + 1_000, 804, 225);
+  const next = book.pendingIntradayCandles()[0];
+  assert.deepEqual(next, { symbol: "SBIN", tf: "15m", t: open / 1000 + 900, o: 804, h: 804, l: 804, c: 804, v: 0 });
+  const nextDay = open + 86_400_000;
+  book.apply({ Token: 3045, LastRate: 805, OpenRate: 805, TotalQty: 20, TickDt: `/Date(${nextDay})/` }, nextDay);
+  assert.equal(book.pendingIntradayCandles().find((bar) => bar.t === Math.floor(nextDay / 900_000) * 900)?.v, 0, "cumulative volume resets daily");
+});
+
+test("ticks: stale, missing, zero-time, and non-finite price values cannot refresh live quotes", () => {
   const book = new IndiaBook();
   book.setScrips(new Map([["SBIN", { exch: "N", exchType: "C", code: 3045 }]]));
   const now = Date.UTC(2026, 10, 11, 6, 0, 0);
   book.apply({ Token: 3045, LastRate: 800, PClose: 790, OpenRate: 795, High: 801, Low: 794, TickDt: `/Date(${now - 600_000}+0530)/` }, now);
-  assert.equal(book.quotes.get("SBIN")?.asOf, new Date(now - 5000).toISOString());
+  book.apply({ Token: 3045, LastRate: 801, TickDt: "/Date(-62135596800000)/" }, now);
+  book.apply({ Token: 3045, LastRate: 802 }, now);
+  book.apply({ Token: 3045, LastRate: 803, TickDt: "/Date(0)/" }, now);
+  book.apply({ Token: 3045, LastRate: Infinity, TickDt: `/Date(${now})/` }, now);
+  assert.equal(book.quotes.has("SBIN"), false);
+  book.apply({ Token: 3045, LastRate: 804, TickDt: `/Date(${now - 1000})/` }, now);
+  assert.equal(book.quotes.get("SBIN")?.asOf, new Date(now - 1000).toISOString());
 });
 
 test("dates, IST and feed host routing", () => {

@@ -15,11 +15,12 @@ import "./styles/pages.css";
 import "./styles/live.css";
 import "./styles/account.css";
 import "./styles/ledger-live.css";
+import "./styles/demo.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <BrowserRouter>
       <App />
     </BrowserRouter>
   </StrictMode>,

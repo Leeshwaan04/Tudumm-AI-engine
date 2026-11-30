@@ -247,6 +247,11 @@ export interface DerivativesRes {
   callWall?: number | null;
   putWall?: number | null;
   buildUp?: BuildUpRes | null;
+  oiAvailable?: boolean;
+  quoteCoverage?: { selected: number; listed: number; live: number; oldestQuoteAgeSec: number } | null;
+  futuresMarket?: { expiry: string; price: number; bid: number | null; ask: number | null; volume: number | null; openInterest: number | null; asOf: string } | null;
+  stale?: boolean;
+  ageSec?: number;
   lotNote?: string;
   notes?: string[];
   // perp

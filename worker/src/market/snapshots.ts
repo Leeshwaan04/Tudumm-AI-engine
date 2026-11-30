@@ -51,12 +51,23 @@ export interface ChainSnapshot {
   notes: string[];
   source: SourceId;
   asOf: string;
+  oiAvailable?: boolean;
+  quoteCoverage?: { selected: number; listed: number; live: number; oldestQuoteAgeSec: number };
+  futuresMarket?: {
+    expiry: string;
+    price: number;
+    bid: number | null;
+    ask: number | null;
+    volume: number | null;
+    openInterest: number | null;
+    asOf: string;
+  } | null;
 }
 
 /**
- * Build the compact chain snapshot from all legs of one expiry. PCR and max pain use the WHOLE expiry;
- * rows are the ±15-strike ladder around ATM. `prev` (yesterday's snapshot) supplies ΔOI when the
- * provider doesn't (Cboe) and the IV history used for IV rank.
+ * Build the compact chain snapshot from the available legs of one expiry. Callers with partial
+ * contract coverage must withhold aggregates that imply a complete expiry. `prev` (yesterday's
+ * snapshot) supplies ΔOI when the provider doesn't (Cboe) and the IV history used for IV rank.
  */
 export function buildChainSnapshot(a: {
   symbol: string;

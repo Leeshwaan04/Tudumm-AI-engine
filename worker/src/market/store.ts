@@ -20,6 +20,8 @@ export interface MarketDb {
 
 export const stmt = (sql: string, ...params: SqlVal[]): SqlStmt => ({ sql, params });
 
+export const ledgerHeadStmt = () => stmt(`SELECT seq, hash, at FROM live_ledger ORDER BY seq DESC LIMIT 1`);
+
 export function d1Db(db: D1Database): MarketDb {
   return {
     async read(stmts) {
@@ -62,20 +64,24 @@ export function upsertCandles(rows: CandleRow[]): SqlStmt[] {
   return out;
 }
 
-/** Keep the newest `keep` bars for each (symbol, tf). */
+/**
+ * Keep the newest `keep` bars for each (symbol, tf). One DELETE per pair that walks the primary key
+ * (symbol, tf, t) backwards to the cutoff, so D1 reads ~`keep` rows per pair. The old single
+ * ROW_NUMBER() statement scanned the whole table on every call and, run on every live push, used up
+ * the D1 free plan's daily read quota on its own (9.5M of 12.5M rows/day). Callers should still prune
+ * only after large batches (backfills), not on every push.
+ */
 export function pruneCandles(pairs: { symbol: string; tf: string }[], keep = 400): SqlStmt[] {
-  if (!pairs.length) return [];
-  return [
+  return pairs.map((p) =>
     stmt(
-      `DELETE FROM candles WHERE (symbol, tf, t) IN (
-         SELECT symbol, tf, t FROM (
-           SELECT symbol, tf, t, ROW_NUMBER() OVER (PARTITION BY symbol, tf ORDER BY t DESC) AS rn FROM candles
-           WHERE (symbol, tf) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))
-         ) WHERE rn > ?)`,
-      JSON.stringify(pairs.map((p) => [p.symbol, p.tf])),
-      keep,
+      `DELETE FROM candles WHERE symbol = ? AND tf = ? AND t < (SELECT t FROM candles WHERE symbol = ? AND tf = ? ORDER BY t DESC LIMIT 1 OFFSET ?)`,
+      p.symbol,
+      p.tf,
+      p.symbol,
+      p.tf,
+      Math.max(0, keep - 1),
     ),
-  ];
+  );
 }
 
 export function upsertQuotes(rows: QuoteRow[], now: string): SqlStmt[] {
@@ -147,6 +153,15 @@ export function healthStmts(entries: { source: SourceId; ok: boolean; error: str
 export const jsonList = (xs: readonly string[]) => JSON.stringify(xs);
 
 export function readCandlesStmt(symbols: readonly string[], tf: string, perSymbol: number): SqlStmt {
+  // One primary-key range read per symbol (newest `perSymbol` bars) instead of a window function over
+  // every row of those symbols. 3 bound params per symbol; D1 allows 100 per statement.
+  if (symbols.length && symbols.length <= 30) {
+    const part = `SELECT * FROM (SELECT symbol, t, o, h, l, c, v FROM candles WHERE symbol = ? AND tf = ? ORDER BY t DESC LIMIT ?)`;
+    return stmt(
+      `SELECT symbol, t, o, h, l, c, v FROM (${symbols.map(() => part).join(" UNION ALL ")}) ORDER BY symbol, t`,
+      ...symbols.flatMap((s) => [s, tf, perSymbol]),
+    );
+  }
   return stmt(
     `SELECT symbol, t, o, h, l, c, v FROM (
        SELECT symbol, t, o, h, l, c, v, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY t DESC) AS rn

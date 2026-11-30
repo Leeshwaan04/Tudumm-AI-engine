@@ -451,26 +451,17 @@ async function kiteCallback(c: Ctx): Promise<Response> {
 /* ======================= admin: order intents ======================= */
 
 /**
- * A live price the server verified, for MARKET / SL-M value checks: Tudumm's own 5paisa quote (NSE
- * cash symbols in the universe, < 2 min old), else Kite's LTP (needs a Kite app with quote access;
- * Personal apps may not have it). null when neither is available — withServerPrice then refuses.
+ * A live price the server verified, for MARKET / SL-M value checks. Kite is execution-only, so only
+ * a fresh 5paisa quote is accepted; withServerPrice refuses the ticket when it is unavailable.
  */
 async function serverPrice(env: Env, t: OrderTicket): Promise<number | null> {
   if (t.order_type !== "MARKET" && t.order_type !== "SL-M") return null;
-  if (t.exchange === "NSE") {
-    const q = await first<{ price: number; as_of: string; source: string }>(env, "SELECT price, as_of, source FROM quotes WHERE symbol = ?", t.tradingsymbol);
-    if (q && q.source === "5paisa" && Date.now() - Date.parse(q.as_of) < 120_000 && Number(q.price) > 0) return Number(q.price);
-  }
-  const acc = await liveAccess(env);
-  if (!acc) return null;
-  const inst = `${t.exchange}:${t.tradingsymbol}`;
-  try {
-    const r = await kiteCall<Record<string, { last_price?: number }>>(env, { method: "GET", path: "/quote/ltp", query: { i: inst }, accessToken: acc.token, timeoutMs: 5000 });
-    const lp = Number(r?.[inst]?.last_price);
-    return Number.isFinite(lp) && lp > 0 ? lp : null;
-  } catch {
-    return null;
-  }
+  if (t.exchange !== "NSE") return null;
+  const q = await first<{ price: number; as_of: string; source: string }>(env, "SELECT price, as_of, source FROM quotes WHERE symbol = ?", t.tradingsymbol);
+  const ageMs = q ? Date.now() - Date.parse(q.as_of) : NaN;
+  const price = q ? Number(q.price) : NaN;
+  if (q?.source === "5paisa" && ageMs >= 0 && ageMs < 120_000 && Number.isFinite(price) && price > 0) return price;
+  return null;
 }
 
 /**

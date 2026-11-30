@@ -115,7 +115,7 @@ export function DataBanner() {
         <RefreshCw size={15} aria-hidden="true" />
         <p>
           <b>Live prices are lagging.</b>{" "}
-          <span className="t2">The last refresh failed; showing data from {d.lastPollAt ? fmtAsOf(new Date(d.lastPollAt).toISOString()) : "earlier"}. Retrying automatically.</span>
+          <span className="t2">The last refresh failed; showing data from {d.lastPollAt ? fmtAsOf(new Date(d.lastPollAt).toISOString()) : "earlier"}. Retrying automatically.{d.reason ? ` ${d.reason}` : ""}</span>
         </p>
         <button type="button" className="btn btn--sm" onClick={d.retry}>
           <RefreshCw size={13} aria-hidden="true" /> Retry now

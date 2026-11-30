@@ -76,8 +76,9 @@ async function verify(entries /* ascending seq, from genesis */) {
 ## Public API (all GET, JSON, `Cache-Control: public, max-age=…`)
 Symbols accept any seed alias (case-insensitive). Unknown symbol → 404 `{"error":"unknown_symbol"}`; bad params → 400 `{"error":"bad_request","detail":…}`; non-GET → 405.
 
-### `GET /api/v1/market/universe` (max-age 3)
+### `GET /api/v1/market/universe` (max-age 10)
 Same top-level shape as `shared/seed.json`: `{ meta, markets, layers, instruments[], ledger[] }`.
+The 10-second cache keeps the five-second foreground polling responsive without repeating the full universe read on every poll.
 ```jsonc
 {
   "meta": { "product": "Tudumm", "version": 2, "simulated": false, "live": true, "engine": "v0", "calibrated": false,
@@ -134,7 +135,7 @@ Same top-level shape as `shared/seed.json`: `{ meta, markets, layers, instrument
   "bars": [{ "t": 1794297600, "o": 74848.6, "h": 74890.01, "l": 74115.65, "c": 74420.01, "v": 2054.39 }],  // t = bar open, unix sec UTC, ascending
   "source": "binance", "freshness": "realtime", "asOf": "ISO", "note": null }
 ```
-Crypto/PAXG: any tf, proxied from Binance (short cache). Others store **1D only**: `1W` is aggregated from 1D (weeks start Monday); `15m/1H/4H` return daily bars with `tf:"1D"` and a `note` (no free intraday data). FX: `ohlc:false` (o=h=l=c) — draw a line.
+Crypto/PAXG: any tf, proxied from Binance (short cache). India `15m` is built from timestamped 5paisa live ticks during NSE hours; there is no historical intraday backfill, and no daily-candle substitution when the 5paisa feed is unavailable. Other non-crypto instruments store **1D only**: `1W` is aggregated from 1D (weeks start Monday); unsupported `15m/1H/4H` requests return daily bars with `tf:"1D"` and a note. FX: `ohlc:false` (o=h=l=c) — draw a line. India price-profile levels are estimated by distributing 15-minute candle volume uniformly across its high-low range; they are not exchange volume-at-price or order-flow data.
 
 ### `GET /api/v1/market/depth?symbol=` (max-age 5)
 Crypto + XAUUSD (PAXG) — live Binance book, falls back to the last 15-min snapshot:
@@ -199,6 +200,7 @@ Unavailable: `{ "available": false, "symbol", "items": [], "reason": "…", "asO
 `{ "entries": [LedgerEntry…], "nextCursor": 42 | null, "count": 57, "headHash": "…" }` — ascending `seq`; `cursor` = last seq you have (entries with seq > cursor).
 LedgerEntry: `{ seq, type: "issue"|"close", signalId, symbol, market, style, strategy, direction, entryLow, entryHigh, stop, target1, target2, exit, outcome, r, at, prevHash, hash }`.
 ### `GET /api/v1/market/ledger/head` → `{ "count", "headSeq", "headHash", "asOf" }`
+Ledger counts use the append-only chain head sequence instead of scanning the full ledger table.
 ### `GET /api/v1/market/signal?id=SIG-…` → `{ "signal": <public signal incl. closed: status "closed", outcome, exitPrice, r, closedAt>, "events": [{type, at, detail}] }` (held/unpublished → 404)
 ### `GET /api/v1/market/sources` → `{ "sources": [{ id, name, url, freshness, usedFor, runsIn, license, commercialUse, health: { ok, lastSuccessAt, lastError, lastRunAt, staleSeconds } }], "note" }`
 ### `GET /api/v1/market/health` → `{ ok, engine:"v0", calibrated:false, lastRunAt, liveSignals, ledgerEntries, sources:[{source, ok, staleSeconds, freshness}], runner: { nseEod, usDaily, fx } }`

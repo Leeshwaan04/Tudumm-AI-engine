@@ -8,6 +8,7 @@ import { SignInSheet } from "./components/SignInSheet";
 import { track } from "./api/events";
 
 const Landing = lazy(() => import("./pages/Landing"));
+const DemoChart = lazy(() => import("./pages/DemoChart"));
 const Instrument = lazy(() => import("./pages/app/Instrument"));
 const Markets = lazy(() => import("./pages/app/Markets"));
 const Proof = lazy(() => import("./pages/app/Proof"));
@@ -45,6 +46,7 @@ export function App() {
       <SignInSheet />
       <Routes>
         <Route path="/" element={<Landing />} />
+        <Route path="/demo" element={<DemoChart />} />
         <Route path="/terms" element={<Legal doc="terms" />} />
         <Route path="/privacy" element={<Legal doc="privacy" />} />
         <Route path="/risk" element={<Legal doc="risk" />} />

@@ -1075,17 +1075,10 @@ async function call(h: (c: any) => Promise<Response>, c: any): Promise<{ status:
   }
 }
 
-/** Route tests never touch the network: Kite calls (e.g. /quote/ltp) fail unless a test installs a mock. */
-let ltpMock: ((inst: string) => number | null) | null = null;
+/** Route tests never touch the network; only loopback requests are allowed. */
 const realFetch = globalThis.fetch;
 const guardedFetch = (async (url: any, init: any) => {
   const u = new URL(String(url));
-  if (u.hostname === "api.kite.trade" && u.pathname === "/quote/ltp" && ltpMock) {
-    const inst = u.searchParams.get("i") ?? "";
-    const lp = ltpMock(inst);
-    if (lp === null) return new Response(JSON.stringify({ status: "error", error_type: "PermissionException", message: "Insufficient permission" }), { status: 403 });
-    return new Response(JSON.stringify({ status: "success", data: { [inst]: { instrument_token: 1, last_price: lp } } }), { status: 200 });
-  }
   if (u.hostname === "127.0.0.1" || u.hostname === "localhost") return realFetch(url, init);
   throw new TypeError(`network disabled in tests: ${u.hostname}`);
 }) as typeof fetch;
@@ -1099,7 +1092,6 @@ function liveQuote(db: any, symbol: string, price: number, ageMs = 1000, source 
 }
 
 async function setup(o: { trading?: boolean; connect?: boolean; limits?: Record<string, unknown> } = {}) {
-  ltpMock = null;
   globalThis.fetch = guardedFetch; // (re)installed per test: other suites restore their own captured fetch
   const db = makeD1();
   const env: any = { DB: db, KITE_API_KEY: R_KEY, KITE_API_SECRET: R_SECRET, RELAY_TOKEN: R_RELAY, ADMIN_PASSWORD: "pw", APP_ENV: "production", SITE_URL: "https://tudumm.test" };
@@ -1278,6 +1270,9 @@ describe("routes.ts: order state machine (D1 shim)", () => {
     liveQuote(db, "INFY", 1500, 5 * 60_000); // stale (5 min) -> not trusted
     r = await createOrder(env, slmBody());
     assert.equal(r.body.error, "live_price_unavailable");
+    liveQuote(db, "INFY", 1500, -1000); // future-dated -> not trusted
+    r = await createOrder(env, marketBody());
+    assert.equal(r.body.error, "live_price_unavailable");
     liveQuote(db, "INFY", 1500, 1000, "nse-archives"); // fresh but not a live source -> not trusted
     r = await createOrder(env, marketBody());
     assert.equal(r.body.error, "live_price_unavailable");
@@ -1322,19 +1317,11 @@ describe("routes.ts: order state machine (D1 shim)", () => {
     }
   });
 
-  test("MARKET falls back to Kite's LTP when there's no live Tudumm quote (e.g. F&O, other stocks)", async () => {
+  test("MARKET without a fresh 5paisa quote fails instead of using Kite market data", async () => {
     const { env } = await setup({ limits: { max_order_value_inr: 50_000 } });
-    const asked: string[] = [];
-    ltpMock = (inst) => {
-      asked.push(inst);
-      return 2000;
-    };
     const r = await createOrder(env, marketBody({ tradingsymbol: "M&M", estPrice: 1500, quantity: 10 }));
-    assert.equal(r.status, 201, JSON.stringify(r.body));
-    assert.equal(r.body.summary.value, 20_400);
-    assert.deepEqual(asked, ["NSE:M&M"]);
-    ltpMock = () => null; // Personal Kite apps: no quote permission
-    assert.equal((await createOrder(env, marketBody({ tradingsymbol: "M&M" }))).body.error, "live_price_unavailable");
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error, "live_price_unavailable");
   });
 
   test("Kite session expired/disconnected between create and confirm -> 409, not queued", async () => {

@@ -16,15 +16,28 @@ export interface IngestResult {
   engine?: { evaluated?: string[]; issued?: string[]; transitions?: { symbol: string; type: string; outcome?: string }[] } | null;
 }
 
+class Fatal extends Error {}
+
+export class IngestDeferred extends Fatal {
+  readonly retryAt: number;
+
+  constructor(retryAt: number) {
+    super(`ingest paused until ${new Date(retryAt).toISOString()} after a server retry request`);
+    this.retryAt = retryAt;
+  }
+}
+
 export class Ingest {
   private url: string;
   private token: string;
+  private retryAfterUntil = 0;
   constructor(url: string, token: string) {
     this.url = url;
     this.token = token;
   }
 
   async send(body: IngestBody, tries = 3): Promise<IngestResult> {
+    if (Date.now() < this.retryAfterUntil) throw new IngestDeferred(this.retryAfterUntil);
     // keep each request well under the Worker's limits (quotes <= 50, snapshots <= 50, < 1 MB)
     const quotes = body.quotes ?? [];
     if (quotes.length > 50) throw new Error("ingest: more than 50 quotes in one push");
@@ -39,6 +52,13 @@ export class Ingest {
         });
         const text = await res.text();
         if (res.status === 400 || res.status === 401 || res.status === 413 || res.status === 415) throw new Fatal(`ingest ${res.status}: ${text.slice(0, 300)}`);
+        if (res.status === 429 || res.status === 503) {
+          const retryAfter = Number(res.headers.get("retry-after"));
+          if (Number.isFinite(retryAfter) && retryAfter > 0) {
+            this.retryAfterUntil = Math.max(this.retryAfterUntil, Date.now() + Math.min(retryAfter, 86_400) * 1000);
+            throw new IngestDeferred(this.retryAfterUntil);
+          }
+        }
         if (!res.ok) throw new Error(`ingest ${res.status}: ${text.slice(0, 200)}`);
         return JSON.parse(text) as IngestResult;
       } catch (e) {
@@ -58,5 +78,3 @@ export class Ingest {
     return this.send({ job, quotes: rest.quotes, health: rest.health, runEngine: rest.runEngine, lifecycle: rest.lifecycle });
   }
 }
-
-class Fatal extends Error {}

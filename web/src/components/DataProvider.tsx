@@ -3,6 +3,7 @@ import { EMPTY_UNIVERSE, setDataset } from "../engine/universe";
 import { LiveStore, setActiveLive, activeLive } from "../engine/live";
 import type { Instrument } from "../engine/types";
 import { marketApi, normalizeUniverse, type UnavailableInstrument } from "../api/market";
+import { ApiError } from "../api/client";
 import { useConfig } from "../api/config";
 import { toast } from "./ui";
 
@@ -69,8 +70,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<Core>({ phase: "loading", reason: null, unavailable: [], lastPollAt: null, stale: false, nextRetryAt: null });
   const storeRef = useRef<LiveStore | null>(null);
   const streamed = useRef<Set<string>>(new Set());
+  const retryNotBefore = useRef(0);
   const [nonce, setNonce] = useState(0);
-  const retry = useCallback(() => setNonce((n) => n + 1), []);
+  const retry = useCallback(() => {
+    retryNotBefore.current = 0;
+    setNonce((n) => n + 1);
+  }, []);
   const [streamKey, setStreamKey] = useState("");
 
   useEffect(() => {
@@ -109,6 +114,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         const u = await fetchUniverse();
         if (!alive) return;
         failures = 0;
+        retryNotBefore.current = 0;
         if (u.withData === 0) {
           const reason = clear("No instrument has live data yet — the ingest jobs haven't produced prices.");
           setState({ phase: "unavailable", reason, unavailable: u.unavailable, lastPollAt: Date.now(), stale: false, nextRetryAt: schedule(pollMs()) ?? null });
@@ -134,15 +140,24 @@ export function DataProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (!alive) return;
         failures++;
-        const wait = Math.min(POLL_HIDDEN_MS, 5_000 * 2 ** Math.min(failures - 1, 4));
+        const retryAfter = err instanceof ApiError ? err.retryAfter : null;
+        const wait = retryAfter !== null
+          ? Math.max(5_000 * 2 ** Math.min(failures - 1, 4), retryAfter * 1000)
+          : Math.min(POLL_HIDDEN_MS, 5_000 * 2 ** Math.min(failures - 1, 4));
+        retryNotBefore.current = Date.now() + wait;
         const next = schedule(wait) ?? null;
+        const detail = err instanceof ApiError && typeof err.data.detail === "string"
+          ? err.data.detail
+          : err instanceof ApiError
+            ? err.message
+            : null;
         if (storeRef.current) {
-          setState((s) => ({ ...s, stale: true, nextRetryAt: next }));
+          setState((s) => ({ ...s, stale: true, reason: detail, nextRetryAt: next }));
         } else {
           const unreachable = (err as { unreachable?: boolean; status?: number })?.unreachable || (err as { status?: number })?.status === 0;
           setState({
             phase: "unavailable",
-            reason: unreachable ? "The Tudumm market API can't be reached." : "The live universe didn't load.",
+            reason: detail ?? (unreachable ? "The Tudumm market API can't be reached." : "The live universe didn't load."),
             unavailable: [],
             lastPollAt: null,
             stale: false,
@@ -156,6 +171,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
     const onVisible = () => {
       if (!alive || document.visibilityState !== "visible") return;
       window.clearTimeout(timer);
+      const delay = retryNotBefore.current - Date.now();
+      if (delay > 0) {
+        timer = window.setTimeout(poll, delay);
+        return;
+      }
       void poll();
     };
     document.addEventListener("visibilitychange", onVisible);

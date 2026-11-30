@@ -104,6 +104,15 @@
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
 }
+.chart-panel__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 10.5px;
+}
 .chart-legend {
   display: flex;
   flex-wrap: wrap;

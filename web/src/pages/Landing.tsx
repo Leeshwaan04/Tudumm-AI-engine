@@ -142,9 +142,15 @@ function LandingNav() {
           <Link to="/app" className="btn btn--primary lnav__cta-m">
             Open the terminal
           </Link>
+          <Link to="/demo" className="btn btn--outline lnav__cta-m">
+            Preview simulated chart
+          </Link>
         </nav>
         <div className="lnav__right">
           <AuthLink />
+          <Link to="/demo" className="btn btn--outline lnav__cta">
+            Preview demo
+          </Link>
           <Link to="/app" className="btn btn--primary lnav__cta">
             Open the terminal <ArrowRight size={15} aria-hidden="true" />
           </Link>
@@ -225,6 +231,9 @@ function Hero() {
           <div className="hero__ctas">
             <Link to="/app" className="btn btn--primary btn--lg">
               Open the terminal <ArrowRight size={16} aria-hidden="true" />
+            </Link>
+            <Link to="/demo" className="btn btn--lg btn--outline">
+              Preview simulated chart
             </Link>
             <a href="#extension" className="btn btn--lg btn--outline">
               <Puzzle size={16} aria-hidden="true" /> Add to Chrome

@@ -42,6 +42,60 @@ export interface FpTick {
   TickDt?: string;
 }
 
+export interface FpOpenInterest {
+  Token?: number;
+  OpenInterest?: number;
+  DayHiOI?: number;
+  DayLoOI?: number;
+}
+
+export function parseFeedMessage(raw: string): { ticks: FpTick[]; openInterest: FpOpenInterest[] } {
+  const parsed = JSON.parse(raw) as unknown;
+  const values = Array.isArray(parsed) ? parsed : [parsed];
+  const rows = values.filter((value): value is Record<string, unknown> => !!value && typeof value === "object");
+  const openInterest: FpOpenInterest[] = [];
+  const ticks: FpTick[] = [];
+  for (const row of rows) {
+    const token = typeof row.Token === "number" && Number.isInteger(row.Token) ? row.Token : null;
+    if (token === null) continue;
+    const oi = typeof row.OpenInterest === "number" && Number.isFinite(row.OpenInterest) ? row.OpenInterest : null;
+    if (oi !== null) {
+      openInterest.push({
+        Token: token,
+        OpenInterest: oi,
+        DayHiOI: typeof row.DayHiOI === "number" ? row.DayHiOI : undefined,
+        DayLoOI: typeof row.DayLoOI === "number" ? row.DayLoOI : undefined,
+      });
+    }
+    const lastRate = typeof row.LastRate === "number" && Number.isFinite(row.LastRate) ? row.LastRate : null;
+    if (lastRate === null) continue;
+    const number = (key: string) => {
+      const value = row[key];
+      return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+    };
+    ticks.push({
+      Exch: typeof row.Exch === "string" ? row.Exch : undefined,
+      ExchType: typeof row.ExchType === "string" ? row.ExchType : undefined,
+      Token: token,
+      LastRate: lastRate,
+      LastQty: number("LastQty"),
+      TotalQty: number("TotalQty"),
+      High: number("High"),
+      Low: number("Low"),
+      OpenRate: number("OpenRate"),
+      PClose: number("PClose"),
+      AvgRate: number("AvgRate"),
+      BidQty: number("BidQty"),
+      BidRate: number("BidRate"),
+      OffQty: number("OffQty"),
+      OffRate: number("OffRate"),
+      ChgPcnt: number("ChgPcnt"),
+      TickDt: typeof row.TickDt === "string" ? row.TickDt : undefined,
+    });
+  }
+  return { ticks, openInterest };
+}
+
 export interface FpScrip {
   exch: "N" | "B" | "M";
   exchType: "C" | "D" | "U";
@@ -179,6 +233,7 @@ export class FivePaisa {
 
 export interface FeedHandlers {
   onTicks(ticks: FpTick[]): void;
+  onOpenInterest?(rows: FpOpenInterest[]): void;
   onState(state: "open" | "closed" | "error", detail: string): void;
 }
 
@@ -191,10 +246,12 @@ export class FpFeed {
   private fp: FivePaisa;
   private scrips: FpScrip[];
   private h: FeedHandlers;
-  constructor(fp: FivePaisa, scrips: FpScrip[], h: FeedHandlers) {
+  private includeOpenInterest: boolean;
+  constructor(fp: FivePaisa, scrips: FpScrip[], h: FeedHandlers, options: { includeOpenInterest?: boolean } = {}) {
     this.fp = fp;
     this.scrips = scrips;
     this.h = h;
+    this.includeOpenInterest = options.includeOpenInterest === true;
   }
 
   start(): void {
@@ -232,14 +289,17 @@ export class FpFeed {
       this.backoff = 2_000;
       this.lastMsg = Date.now();
       ws.send(JSON.stringify({ Method: "MarketFeedV3", Operation: "Subscribe", ClientCode: this.fp.clientCode, MarketFeedData: this.scrips.map((s) => ({ Exch: s.exch, ExchType: s.exchType, ScripCode: s.code })) }));
+      if (this.includeOpenInterest) {
+        ws.send(JSON.stringify({ Method: "GetScripInfoForFuture", Operation: "Subscribe", ClientCode: this.fp.clientCode, MarketFeedData: this.scrips.map((s) => ({ Exch: s.exch, ExchType: s.exchType, ScripCode: s.code })) }));
+      }
       this.h.onState("open", `subscribed ${this.scrips.length} scrips`);
     });
     ws.addEventListener("message", (ev) => {
       this.lastMsg = Date.now();
       const raw = typeof ev.data === "string" ? ev.data : Buffer.from(ev.data as ArrayBuffer).toString("utf8");
       try {
-        const j = JSON.parse(raw) as unknown;
-        const ticks = (Array.isArray(j) ? j : [j]).filter((t): t is FpTick => !!t && typeof t === "object" && typeof (t as FpTick).Token === "number");
+        const { ticks, openInterest } = parseFeedMessage(raw);
+        if (openInterest.length) this.h.onOpenInterest?.(openInterest);
         if (ticks.length) this.h.onTicks(ticks);
       } catch {
         /* non-JSON keepalive / status text */
