@@ -4,7 +4,7 @@
 //   2. CSRF: state-changing methods need content-type: application/json AND an allowed Origin
 //      (same origin / SITE_URL), unless authenticated by an extension Bearer token; webhooks are
 //      exempt (HMAC-verified instead). Admin routes also reject cross-site GETs (Sec-Fetch-Site).
-//   3. auth: user (cookie or Bearer) / optional / admin (cookie + ADMIN_PASSWORD configured)
+//   3. auth: user (cookie or Bearer) / optional / admin (cookie + ADMIN_PASSWORD configured) / analyst (cookie)
 //   4. generic write rate limit per user / admin session
 //   5. handler; HttpError -> JSON error, anything else -> 500 without details
 // Must keep this export signature (index.ts).
@@ -13,8 +13,10 @@ import { json } from "../lib/edge";
 import { errorResponse, HttpError, ipHash, isAllowedWebOrigin, isExtensionOrigin, requireJsonContentType } from "../lib/http";
 import { logError } from "../lib/log";
 import { enforce, prune } from "../lib/ratelimit";
-import { bearerToken, resolveAdmin, resolveUser } from "../lib/session";
+import { bearerToken, resolveAdmin, resolveAnalyst, resolveUser } from "../lib/session";
 import { ADMIN_NOT_CONFIGURED, adminAuthRoutes } from "../admin/auth";
+import { adminAnalystRoutes } from "../admin/analysts";
+import { analystRoutes } from "../analyst/routes";
 import { adminContentRoutes } from "../admin/content";
 import { adminEngineRoutes } from "../admin/engine";
 import { adminOverviewRoutes } from "../admin/overview";
@@ -66,6 +68,8 @@ const ROUTES: Compiled[] = [
   ...adminContentRoutes,
   ...adminSupportRoutes,
   ...adminEngineRoutes,
+  ...adminAnalystRoutes,
+  ...analystRoutes, // research analyst desk (own login; no access to users or admin routes)
   ...brokerRoutes, // Zerodha Kite (owner-only admin routes, Kite callback/postback, relay Bearer routes)
 ].map(compile);
 
@@ -128,6 +132,7 @@ export async function handleApi(request: Request, env: Env, exec: ExecutionConte
     session: null,
     via: null,
     admin: null,
+    analyst: null,
     cookies: [],
     ipHash: () => (memoIp ??= ipHash(env, request)),
   };
@@ -177,7 +182,7 @@ async function dispatch(c: Ctx, route: Compiled, method: string, origin: string 
         isAllowedWebOrigin(origin, req, env) || (route.csrf === "extension" && !!extOrigin) || (bearerAuth && (!origin || !!extOrigin || isAllowedWebOrigin(origin, req, env)));
       if (!originOk) throw new HttpError(403, "bad_origin", { message: "Cross-origin request refused" });
       if (fetchSite === "cross-site" && !bearerAuth && !(route.csrf === "extension" && extOrigin)) throw new HttpError(403, "bad_origin");
-    } else if (isAdmin) {
+    } else if (isAdmin || route.path.startsWith("/api/analyst/")) {
       if (origin && !isAllowedWebOrigin(origin, req, env)) throw new HttpError(403, "bad_origin");
       if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") throw new HttpError(403, "bad_origin");
     }
@@ -188,6 +193,10 @@ async function dispatch(c: Ctx, route: Compiled, method: string, origin: string 
     c.admin = await resolveAdmin(env, req);
     if (!c.admin) throw new HttpError(401, "admin_auth_required");
     if (MUTATING.has(method)) await enforce(env, `admin_write:${c.admin.sessionId}`, 300, 60);
+  } else if (route.auth === "analyst") {
+    c.analyst = await resolveAnalyst(env, req);
+    if (!c.analyst) throw new HttpError(401, "analyst_auth_required");
+    if (MUTATING.has(method)) await enforce(env, `analyst_write:${c.analyst.id}`, 60, 60);
   } else if (route.auth === "user" || route.auth === "optional") {
     if (bearer === "invalid") throw new HttpError(401, "invalid_token");
     if (hasBearer && route.cookieOnly) throw new HttpError(403, "cookie_session_required", { message: "Do this from the Tudumm website." });

@@ -852,6 +852,76 @@ describe("admin", () => {
     assert.deepEqual(ivRow.props, { symbol: "BTCUSDT" }, "email-like and nested props dropped");
   });
 
+  test("analyst desk: own login, drafts, publish, close; walled off from admin", async () => {
+    assert.equal((await admin.post("/api/admin/analysts", { name: "" })).status, 400);
+    const made = await admin.post("/api/admin/analysts", { name: "Asha Rao", regNo: "INH000000001" });
+    assert.equal(made.status, 201, made.text);
+    const an = new Client(A, { ip: freshIp() });
+    assert.equal((await an.get("/api/analyst/desk")).status, 401);
+    assert.equal((await an.post("/api/analyst/login", { key: "x".repeat(43) })).status, 401);
+    const li = await an.post("/api/analyst/login", { key: made.json.key });
+    assert.equal(li.status, 200, li.text);
+    const ck = li.setCookies.find((x) => x.startsWith("__Host-tdm_r="));
+    for (const flag of ["Secure", "HttpOnly", "SameSite=Strict"]) assert.ok(ck.includes(flag));
+    assert.equal((await an.get("/api/admin/users")).status, 401, "analysts can't reach admin routes");
+    assert.equal((await admin.get("/api/analyst/desk")).status, 401, "the admin cookie isn't an analyst login");
+    assert.equal((await an.post("/api/analyst/publish", {}, { origin: "https://evil.example" })).status, 403);
+
+    const db = sqliteOf(A);
+    const now = new Date().toISOString();
+    try {
+      assert.match(db.prepare("SELECT key_hash FROM analysts").get().key_hash, /^[0-9a-f]{64}$/);
+      db.prepare("INSERT OR REPLACE INTO quotes (symbol, price, prev_close, as_of, source, updated_at) VALUES ('RELIANCE', 1005, 1000, ?, '5paisa', ?)").run(now, now);
+    } finally {
+      db.close();
+    }
+    const desk = await an.get("/api/analyst/desk");
+    assert.equal(desk.status, 200, desk.text);
+    assert.equal(desk.json.items.find((i) => i.symbol === "RELIANCE").price, 1005);
+
+    const L = (score) => ({ score, note: "Evidence for this layer" });
+    const form = {
+      symbol: "RELIANCE", direction: "LONG", entryLow: 1000, entryHigh: 1010, stop: 980, target1: 1040, target2: 1060, confidence: 65, expiryBars: 20, pendingBars: 5,
+      layers: { price: L(60), flow: L(30), derivatives: L(20), fundamentals: L(null), context: L(-10) },
+      thesis: "Base breakout with rising delivery volumes and long build-up in futures.", invalidation: "Daily close below 980", holdsPosition: false,
+    };
+    const d = await an.post("/api/analyst/drafts", { ...form, thesis: "wip" });
+    assert.equal(d.status, 201, d.text);
+    assert.equal((await an.put(`/api/analyst/drafts/${d.json.id}`, form)).status, 200);
+    const noDisc = await an.post("/api/analyst/publish", { ...form, holdsPosition: true });
+    assert.equal(noDisc.json.field, "disclosure");
+    const bad = await an.post("/api/analyst/publish", { ...form, stop: 1005 });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.json.field, "stop");
+    const p = await an.post("/api/analyst/publish", { ...form, draftId: d.json.id });
+    assert.equal(p.status, 201, p.text);
+    assert.equal((await an.post("/api/analyst/publish", form)).json.error, "open_call_exists");
+    const mine = await an.get("/api/analyst/calls");
+    assert.equal(mine.json.drafts.length, 0, "publishing removes the draft");
+    assert.equal(mine.json.calls[0].id, p.json.id);
+    const pubSig = await an.get(`/api/v1/market/signal?id=${p.json.id}`);
+    assert.equal(pubSig.json.signal.analyst.name, "Asha Rao");
+    assert.match(pubSig.json.signal.analyst.disclosure, /no position/);
+
+    const other = await admin.post("/api/admin/analysts", { name: "Second Analyst" });
+    const an2 = new Client(A, { ip: freshIp() });
+    await an2.post("/api/analyst/login", { key: other.json.key });
+    assert.equal((await an2.post(`/api/analyst/signals/${p.json.id}/close`, { reason: "not mine" })).status, 404);
+    assert.equal((await an.post(`/api/analyst/signals/${p.json.id}/close`, { reason: "Thesis broken" })).status, 200);
+    const list = await admin.get("/api/admin/analysts");
+    assert.equal(list.json.items[0].closed, 1);
+    const trail = await admin.get(`/api/admin/audit?targetId=${p.json.id}`);
+    assert.deepEqual(trail.json.items.map((x) => x.action).sort(), ["analyst.close", "analyst.publish"]);
+
+    const rot = await admin.post(`/api/admin/analysts/${made.json.id}/key`, {});
+    assert.equal((await an.get("/api/analyst/me")).status, 401, "rotating the key ends sessions");
+    assert.equal((await an.post("/api/analyst/login", { key: made.json.key })).status, 401);
+    assert.equal((await an.post("/api/analyst/login", { key: rot.json.key })).status, 200);
+    assert.equal((await admin.patch(`/api/admin/analysts/${made.json.id}`, { status: "disabled" })).status, 200);
+    assert.equal((await an.get("/api/analyst/me")).status, 401);
+    assert.equal((await an.post("/api/analyst/login", { key: rot.json.key })).status, 401);
+  });
+
   test("engine routes delegate to market/admin.ts", async () => {
     const h = await admin.get("/api/admin/engine/health");
     assert.equal(h.status, 200, h.text);

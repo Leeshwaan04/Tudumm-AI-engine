@@ -194,7 +194,7 @@ export const LAYERS = [
   { id: "context", label: "Context & Sentiment" },
 ] as const;
 
-export const STRATEGIES = ["trend_continuation", "ema20_pullback"] as const;
+export const STRATEGIES = ["trend_continuation", "ema20_pullback", "analyst_research"] as const;
 export const MARKET_IDS: MarketId[] = MARKETS.map((m) => m.id);
 
 /** Fixed, honest "not applicable" reasons per layer (used when the source simply doesn't exist). */

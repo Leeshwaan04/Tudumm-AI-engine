@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Activity, ArrowUpRight, Briefcase, Cpu, Flag, Inbox, LayoutDashboard, LifeBuoy, LogOut, Scale, ScrollText, Users } from "lucide-react";
+import { Activity, ArrowUpRight, Briefcase, Cpu, FileSearch, Flag, Inbox, LayoutDashboard, LifeBuoy, LogOut, Scale, ScrollText, Users } from "lucide-react";
 import { LogoMark } from "../components/Logo";
 import { api, ApiError, onAuthLost } from "./api";
 import { hasBroker } from "./broker";
@@ -15,6 +15,7 @@ const NAV = [
   { to: "/admin/users", label: "Users", icon: Users },
   { to: "/admin/activity", label: "Activity", icon: Activity },
   { to: "/admin/engine", label: "Engine", icon: Cpu },
+  { to: "/admin/analysts", label: "Analysts", icon: FileSearch },
   ...(hasBroker ? [{ to: "/admin/broker", label: "Broker", icon: Briefcase }] : []),
   { to: "/admin/support", label: "Support", icon: LifeBuoy },
   { to: "/admin/content", label: "Content", icon: Flag },

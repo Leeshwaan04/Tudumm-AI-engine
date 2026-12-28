@@ -1,6 +1,6 @@
 # Backend core: self-VAPT checklist (2026-11-10)
 
-- **Scope:** `worker/src/api/**`, `worker/src/admin/**`, `worker/src/lib/**` and `migrations/0001_core.sql`.
+- **Scope:** `worker/src/api/**`, `worker/src/admin/**`, `worker/src/analyst/**`, `worker/src/lib/**` and `migrations/0001_core.sql`.
 - **Method:** code review, plus automated tests against `wrangler dev --local` (`worker/test/core.test.mjs`, 48 tests) and hook unit tests (`core.hooks.test.mjs`, 5 tests).
 - **Status:** ✅ = verified by an automated test · 🔎 = verified by code review only · ⚠️ = residual risk or owner action.
 
@@ -29,6 +29,7 @@
 | Enumeration | `auth/start` gives the same answer for existing and unknown emails and doesn't touch `users`. Anonymous support echoes only the ticket id. | ✅ |
 | Secrets at rest | `HMAC-SHA256(SESSION_PEPPER, purpose:value)`, or plain SHA-256 until the pepper is set. IPs are hashed. OTP rows hold only an email hash and are pruned after 24 hours. | ✅ DB inspection test |
 | Logging and PII | JSON log lines carry a component tag and our own error text only. No emails, tokens, IPs or bodies. Events strip query strings and drop email- or phone-like values and nested props. | ✅ events test; 🔎 logs |
+| Analyst desk | Separate cookie (`__Host-tdm_r`, Strict, 8 h) and session table; it never satisfies `auth:"admin"`, nor the reverse. Access keys are 256-bit, shown once, stored hashed, 5 sign-in attempts per IP per 15 min. Disabling or rotating a key ends sessions at once. Drafts and calls are scoped to the analyst (404 otherwise). |
 | Audit | Every admin mutation writes an audit row **in the same D1 batch** as the change. Logins (both outcomes), dev-outbox views and self-deletion are audited too. `audit_log` is append-only, enforced by **triggers**. | ✅ 18 actions asserted; UPDATE/DELETE abort |
 | DPDP / GDPR | JSON export with a `data_requests` row. Delete anonymises the user, removes personal tables and de-links events and tickets. Consents are versioned and can be withdrawn. Compliance view tracks grievances older than 7 and 21 days. | ✅ export + delete test |
 | Honesty and capabilities | `/config` reports every capability from real secrets and flags. Billing, Google and email return 503 or `enabled:false` instead of faking success. Signal notifications carry "engine v0, uncalibrated". | ✅ |

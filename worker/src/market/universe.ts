@@ -75,7 +75,8 @@ export function publicSignal(r: SignalRow, now: number) {
     t1At: r.t1_at,
     barsElapsed: r.bars_elapsed,
     expiryBars: r.expiry_bars,
-    engine: "v0" as const,
+    engine: r.analyst_id ? ("analyst" as const) : ("v0" as const),
+    analyst: r.analyst_id ? { name: r.analyst_name ?? "Analyst", regNo: r.analyst_reg_no ?? null, disclosure: r.disclosure ?? null } : null,
     calibrated: false as const,
     live: true as const,
   };

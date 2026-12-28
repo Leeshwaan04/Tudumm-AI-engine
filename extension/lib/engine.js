@@ -124,7 +124,7 @@ const PROXY_TEXT = { XAUUSD: "PAXG PROXY FOR GOLD", CL: "USO ETF PROXY FOR WTI",
 
 export const ENGINE_TAG = "ENGINE V0 · UNCALIBRATED";
 export const ENGINE_HELP =
-  "Live signals come from engine v0: fixed rules over price, flow, derivatives, fundamentals and context. Its confidence is a rule score that hasn't been calibrated against outcomes yet, so 70% doesn't mean 7 in 10 calls work out. Read it as a ranking.";
+  "Unless a call names an analyst, it comes from engine v0: fixed rules over price, flow, derivatives, fundamentals and context. Its confidence is a rule score that hasn't been calibrated against outcomes yet, so 70% doesn't mean 7 in 10 calls work out. Read it as a ranking.";
 
 /** "REAL-TIME · BINANCE", or null when the API didn't say. */
 export function freshnessText(inst) {
@@ -599,6 +599,7 @@ export function createEngine(universe, options = {}) {
       stale: !!inst.stale,
       hasPrice: q.price != null,
       engineText: ENGINE_TAG,
+      analystName: typeof sig.analyst?.name === "string" ? sig.analyst.name.slice(0, 80) : null,
       name: inst.name,
       exchange: inst.exchange,
       market: inst.market,

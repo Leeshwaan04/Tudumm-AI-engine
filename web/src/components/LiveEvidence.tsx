@@ -23,15 +23,15 @@ export function LiveLayer({ inst, layer }: { inst: Instrument; layer: LayerId })
   return (
     <>
       {score === null ? (
-        <NAState title="Engine v0 skipped this layer" reason={note ?? "No data for this layer on the free sources Tudumm uses."} />
+        <NAState title={s.analyst ? `${s.analyst.name} didn't use this layer` : "Engine v0 skipped this layer"} reason={note ?? "No data for this layer on the free sources Tudumm uses."} />
       ) : (
         <div className="ev-engine">
-          <p className="eyebrow">Engine v0 reading</p>
+          <p className="eyebrow">{s.analyst ? `${s.analyst.name}'s reading` : "Engine v0 reading"}</p>
           <p className="ev-engine__txt">{detail ?? "No explanation is available for this layer."}</p>
           {note && <p className="ev__fine">{note}</p>}
         </div>
       )}
-      {layer === "price" && <PriceLive inst={inst} />}
+      {layer === "price" && !s.analyst && <PriceLive inst={inst} />}
       {layer === "flow" && <FlowLive inst={inst} />}
       {layer === "derivatives" && <DerivLive inst={inst} />}
       {layer === "fundamentals" && <FundLive inst={inst} />}

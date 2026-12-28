@@ -95,6 +95,11 @@ export interface SignalRow {
   source: string;
   freshness: string;
   updated_at: string;
+  /* set only on calls published from the analyst desk (0005_analyst.sql) */
+  analyst_id?: string | null;
+  analyst_name?: string | null;
+  analyst_reg_no?: string | null;
+  disclosure?: string | null;
 }
 
 export function toLifecycle(r: SignalRow): LifecycleSignal {
@@ -221,6 +226,7 @@ export function lifecycleUpdateStmt(id: string, s: LifecycleSignal, now: string,
 
 /** Queue events (+ ledger close entry when published) for lifecycle transitions. */
 export async function applyTransitions(p: Pending, row: SignalRow, ts: Transition[], next: LifecycleSignal, extraDetail: Record<string, unknown> = {}): Promise<void> {
+  if (row.analyst_id) extraDetail = { engine: "analyst", ...extraDetail };
   for (const t of ts) {
     const base = { signalId: row.id, symbol: row.symbol, market: row.market, direction: row.direction, at: t.at };
     if (t.type === "activated") p.events.push({ ...base, type: "activated", detail: { price: t.price, ...extraDetail } });
@@ -233,7 +239,7 @@ export async function applyTransitions(p: Pending, row: SignalRow, ts: Transitio
   }
 }
 
-function sigId(symbol: string, now: Date): string {
+export function sigId(symbol: string, now: Date): string {
   const iso = now.toISOString(); // 2026-11-10T17:15:00.000Z
   return `SIG-${symbol}-${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}T${iso.slice(11, 13)}${iso.slice(14, 16)}`;
 }
@@ -483,16 +489,19 @@ function downgrade(v: EngineView & { blockedBy?: string | null }, reason: "coold
   v.invalidation = null;
 }
 
-function insertSignalStmt(r: SignalRow, runBy: string): SqlStmt {
+export function insertSignalStmt(r: SignalRow, runBy: string): SqlStmt {
   const cols: (keyof SignalRow)[] = [
     "id", "symbol", "market", "status", "held", "hold_reason", "published", "direction", "style", "timeframe", "tf_sec", "strategy", "strategy_label",
     "regime", "confidence", "entry_low", "entry_high", "stop", "stop_current", "target1", "target2", "rr1", "rr2", "decimals", "layers", "layer_notes",
     "layer_detail", "thesis", "invalidation", "issued_at", "issued_bar_t", "expiry_bars", "pending_bars", "bars_elapsed", "checked_through_t",
     "activated_at", "source", "freshness", "updated_at",
   ];
+  // engine rows keep the original column list, so the engine still runs if 0005 isn't applied yet
+  if (r.analyst_id) cols.push("forming_t", "forming_hi", "forming_lo", "analyst_id", "analyst_name", "analyst_reg_no", "disclosure");
   return stmt(
-    `INSERT INTO live_signals (${cols.join(", ")}, engine, calibrated, issued_by) VALUES (${cols.map(() => "?").join(", ")}, 'v0', 0, ?)`,
-    ...cols.map((c) => r[c] as string | number | null),
+    `INSERT INTO live_signals (${cols.join(", ")}, engine, calibrated, issued_by) VALUES (${cols.map(() => "?").join(", ")}, ?, 0, ?)`,
+    ...cols.map((c) => (r[c] ?? null) as string | number | null),
+    r.analyst_id ? "analyst" : "v0",
     runBy,
   );
 }
@@ -517,7 +526,7 @@ export async function holdSignal(db: MarketDb, id: string, hold: boolean, actor:
     // first publication: the "issue" ledger entry is written when users can first see the signal
     await queueLedger(p, row, "issue", nowIso);
     p.stmts.push(stmt(`UPDATE live_signals SET published = 1 WHERE id = ?`, id));
-    p.events.push({ type: "issued", signalId: id, symbol: row.symbol, market: row.market, direction: row.direction, at: nowIso, detail: { released: true, entryLow: row.entry_low, entryHigh: row.entry_high, stop: row.stop, target1: row.target1, target2: row.target2, confidence: row.confidence, engine: "v0", calibrated: false } });
+    p.events.push({ type: "issued", signalId: id, symbol: row.symbol, market: row.market, direction: row.direction, at: nowIso, detail: { released: true, entryLow: row.entry_low, entryHigh: row.entry_high, stop: row.stop, target1: row.target1, target2: row.target2, confidence: row.confidence, engine: row.analyst_id ? "analyst" : "v0", calibrated: false } });
   }
   for (const e of p.events) p.stmts.push(eventStmt(e));
   await db.write(p.stmts);

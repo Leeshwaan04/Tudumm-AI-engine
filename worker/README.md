@@ -210,6 +210,26 @@ The plan changes only when the webhook lands: it sets `plan`, `plan_source=billi
 | `POST /api/admin/engine/signals/:id/hold` · `/invalidate` | `{ hold, reason }` · `{ reason }` |
 | `POST /api/admin/engine/strategies` · `POST /api/admin/engine/run` | `{ strategy, market, enabled }` · `{}` (6 per 10 min) |
 
+### Research analysts
+
+The owner adds analysts in `/admin/analysts` and gives each one an access key (shown once). Analysts sign in at `/analyst`, score the five layers, set levels and publish. Requires migration `0005_analyst.sql`; **apply it before deploying**.
+
+| Method & path | Auth | Request → Response |
+|---|---|---|
+| `GET/POST /api/admin/analysts` | admin | list with track record · `{ name, regNo? }` → `{ id, key }` |
+| `PATCH /api/admin/analysts/:id` · `POST …/:id/key` | admin | `{ name?, regNo?, status? }` · `{}` → `{ key }`. Disabling or a new key ends their sessions. |
+| `POST /api/analyst/login` · `/logout` · `GET /me` | – / analyst | `{ key }` sets the `__Host-tdm_r` cookie (8 h) |
+| `GET /api/analyst/desk` · `GET /api/analyst/calls` | analyst | instruments with price, open call and engine reading · own calls and drafts |
+| `POST /api/analyst/drafts` · `PUT/DELETE …/:id` | analyst | the form, unvalidated except `symbol` |
+| `POST /api/analyst/publish` | analyst | `{ symbol, direction, entryLow, entryHigh, stop, target1, target2, confidence, expiryBars, pendingBars, layers, thesis, invalidation, holdsPosition, disclosure?, draftId? }` → `{ id, status, held }` |
+| `POST /api/analyst/signals/:id/close` | analyst | `{ reason }`: closes their own call at the latest price (`invalidated`) |
+
+- At least 3 layers must score +15 or more, the same bar the engine has to clear.
+- One open call per instrument, whether from the engine or an analyst. Otherwise `409 open_call_exists`.
+- Calls use the engine's lifecycle and ledger. Prices from before publication never count (`anchorBar` in `market/analyst.ts`).
+- With `require_signal_approval` on, calls are held until an admin releases them in Engine.
+- `analyst_research` in the strategy kill switches pauses publishing per market.
+
 ## Capabilities: what's on with no secrets
 
 | Capability | Needs | Without it |

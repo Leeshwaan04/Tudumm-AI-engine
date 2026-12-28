@@ -91,6 +91,7 @@ export async function readJsonObject(request: Request, limit = DEFAULT_BODY_LIMI
 
 export const SESSION_COOKIE = "__Host-tdm_s";
 export const ADMIN_COOKIE = "__Host-tdm_a";
+export const ANALYST_COOKIE = "__Host-tdm_r";
 export const OAUTH_COOKIE = "__Host-tdm_g";
 
 export function parseCookies(header: string | null): Record<string, string> {

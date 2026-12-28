@@ -33,7 +33,7 @@ export function describeError(e: unknown): string {
     case "admin_auth_required":
       return "Your admin session has ended. Sign in again.";
     case "invalid_credentials":
-      return "That password isn't right.";
+      return msg ?? "That password isn't right.";
     case "rate_limited":
       return `Slow down — try again in ${e.retryAfter ? fmtWait(e.retryAfter) : "a minute"}.`;
     case "invalid_input":
@@ -95,7 +95,7 @@ export async function api<T>(path: string, init: { method?: "GET" | "POST" | "PU
     const code = typeof obj?.error === "string" ? obj.error : `http_${res.status}`;
     const ra = Number(res.headers.get("retry-after") ?? obj?.retryAfter ?? NaN);
     const e = new ApiError(res.status, code, obj, Number.isFinite(ra) ? ra : null);
-    if (res.status === 401 && path.startsWith("/api/admin/") && path !== "/api/admin/login") authListeners.forEach((l) => l(e));
+    if (res.status === 401 && /^\/api\/(admin|analyst)\/(?!login$)/.test(path)) authListeners.forEach((l) => l(e));
     throw e;
   }
   if (data === null && text) throw new ApiError(res.status, "bad_json", null, null);

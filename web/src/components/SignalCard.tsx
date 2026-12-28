@@ -118,6 +118,7 @@ function CardHeader({ inst, href }: { inst: Instrument; href: string | null }) {
         <span className="chip">{inst.exchange}</span>
         {isTrade(s) && <span className="chip">{s.timeframe}</span>}
         {isTrade(s) && <span className="chip">{s.style}</span>}
+        {isTrade(s) && s.analyst && <span className="chip">Analyst: {s.analyst.name}</span>}
         <FreshnessBadge inst={inst} compact />
         <span className="sc__ago mono">{`${s.live && !isTrade(s) ? "checked" : "issued"} ${fmtAgo(Math.max(0, mins))}`}</span>
       </div>

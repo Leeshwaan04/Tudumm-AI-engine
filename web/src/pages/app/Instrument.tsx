@@ -353,7 +353,7 @@ function AnalystNote({ inst }: { inst: Inst }) {
   const tf = (s as { timeframe?: string }).timeframe ?? "1D";
   const mind = s.live
     ? trade
-      ? `${weakest ? `${LAYER_LABEL[weakest.l]} is the weakest leg (${weakest.v > 0 ? "+" : ""}${weakest.v}). ` : ""}Engine v0 re-scores on every completed ${tf} bar; a stop or the invalidation above closes the call, and an entry that never fills expires. Every outcome is written to the public ledger.`
+      ? `${weakest ? `${LAYER_LABEL[weakest.l]} is the weakest leg (${weakest.v > 0 ? "+" : ""}${weakest.v}). ` : ""}${s.analyst ? "The call closes at its stop, target 2 or expiry, and the analyst can close it early." : `Engine v0 re-scores on every completed ${tf} bar; a stop or the invalidation above closes the call, and an entry that never fills expires.`} Every outcome is written to the public ledger.`
       : `${sitOutLabel(s.sitOutReason) ? `Why it's sitting out: ${sitOutLabel(s.sitOutReason)?.toLowerCase()}. ` : ""}${s.candidate ? `It was leaning ${s.candidate === "LONG" ? "▲ LONG" : "▼ SHORT"}. ` : ""}A call needs a clear trend, momentum that agrees, and at least three layers scoring +15 or better on a completed ${tf} bar.`
     : trade
     ? `${weakest ? `${LAYER_LABEL[weakest.l]} is the weakest leg (${weakest.v > 0 ? "+" : ""}${weakest.v}); if it turns against the call, confidence falls below 55% and Tudumm stands aside. ` : ""}If the entry never fills, the call expires and is logged as expired on the ledger.`
@@ -373,6 +373,16 @@ function AnalystNote({ inst }: { inst: Inst }) {
           <dt>What would change our mind</dt>
           <dd>{mind}</dd>
         </div>
+        {s.analyst && (
+          <div>
+            <dt>Published by</dt>
+            <dd>
+              {s.analyst.name}
+              {s.analyst.regNo && <span className="mono"> · {s.analyst.regNo}</span>}
+              {s.analyst.disclosure && ` · ${s.analyst.disclosure}`}
+            </dd>
+          </div>
+        )}
         <div>
           <dt>Confluence</dt>
           <dd className="mono">

@@ -28,6 +28,8 @@ jobs:
         run: npm run typecheck:worker
       - name: Engine + market tests
         run: npm run test:market
+      - name: Analyst desk (publishing, lifecycle, ledger)
+        run: npm run test:analyst
       - name: Kite broker guardrails, vault, routes and relay
         run: npm run test:broker
       - name: Feed watchdog + stale-data order guard

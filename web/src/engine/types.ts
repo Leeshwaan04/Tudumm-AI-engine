@@ -35,6 +35,8 @@ export interface SignalBase {
   /* ---- engine v0 extras ---- */
   live?: boolean;
   engine?: string;
+  /** Set when a research analyst published the call (engine calls: null). */
+  analyst?: { name: string; regNo: string | null; disclosure: string | null } | null;
   calibrated?: boolean;
   issuedAt?: string;
   /** Reason per layer when its score is null (no data / not applicable). */

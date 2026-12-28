@@ -3,7 +3,7 @@
 import type { Env } from "../env";
 import { hashSecret, randomToken } from "./crypto";
 import { first, isoIn, newId, nowIso, run } from "./db";
-import { ADMIN_COOKIE, SESSION_COOKIE, hostCookie, parseCookies } from "./http";
+import { ADMIN_COOKIE, ANALYST_COOKIE, SESSION_COOKIE, hostCookie, parseCookies } from "./http";
 import { effectivePlan, PLAN_BY_ID } from "./plans";
 
 export const WEB_SESSION_MS = 30 * 86_400_000;
@@ -193,4 +193,53 @@ export async function resolveAdmin(env: Env, request: Request): Promise<AdminInf
   );
   if (!row || Date.parse(row.expires_at) <= Date.now()) return null;
   return { sessionId: row.id, actor: `admin:${row.id.slice(0, 8)}`, expiresAt: row.expires_at };
+}
+
+/* ---------------- research analysts ---------------- */
+
+export interface AnalystInfo {
+  sessionId: string;
+  id: string;
+  name: string;
+  regNo: string | null;
+  actor: string; // "analyst:<8 chars of analyst id>" — used in audit rows
+  expiresAt: string;
+}
+
+export async function createAnalystSession(env: Env, analystId: string, ipHashValue: string, ua: string | null): Promise<{ id: string; token: string; expiresAt: string }> {
+  const token = randomToken();
+  const id = newId();
+  const now = nowIso();
+  const expiresAt = isoIn(ADMIN_SESSION_MS);
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO analyst_sessions (id, analyst_id, token_hash, created_at, expires_at, ip_hash, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(
+      id,
+      analystId,
+      await hashSecret(env, "analyst", token),
+      now,
+      expiresAt,
+      ipHashValue,
+      ua,
+    ),
+    env.DB.prepare("UPDATE analysts SET last_login_at = ? WHERE id = ?").bind(now, analystId),
+  ]);
+  return { id, token, expiresAt };
+}
+
+export function analystCookie(token: string): string {
+  return hostCookie(ANALYST_COOKIE, token, { maxAge: ADMIN_SESSION_MS / 1000, sameSite: "Strict" });
+}
+
+/** Disabled analysts are refused on every request, not only at login. */
+export async function resolveAnalyst(env: Env, request: Request): Promise<AnalystInfo | null> {
+  const c = parseCookies(request.headers.get("cookie"))[ANALYST_COOKIE];
+  if (!c || !TOKEN_RE.test(c)) return null;
+  const row = await first<{ sid: string; expires_at: string; id: string; name: string; reg_no: string | null }>(
+    env,
+    `SELECT s.id AS sid, s.expires_at, a.id, a.name, a.reg_no FROM analyst_sessions s JOIN analysts a ON a.id = s.analyst_id
+     WHERE s.token_hash = ? AND s.revoked_at IS NULL AND a.status = 'active'`,
+    await hashSecret(env, "analyst", c),
+  );
+  if (!row || Date.parse(row.expires_at) <= Date.now()) return null;
+  return { sessionId: row.sid, id: row.id, name: row.name, regNo: row.reg_no, actor: `analyst:${row.id.slice(0, 8)}`, expiresAt: row.expires_at };
 }

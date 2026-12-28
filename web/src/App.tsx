@@ -18,16 +18,17 @@ const Support = lazy(() => import("./pages/app/Support"));
 const LinkDevice = lazy(() => import("./pages/app/Link"));
 const Legal = lazy(() => import("./pages/legal/Legal"));
 
-/** page_view on every route change (admin routes are never tracked). */
+/** page_view on every route change (admin and analyst routes are never tracked). */
 function RouteTracker() {
   const { pathname } = useLocation();
   useEffect(() => {
-    if (!pathname.startsWith("/admin")) track("page_view");
+    if (!/^\/(admin|analyst)(\/|$)/.test(pathname)) track("page_view");
   }, [pathname]);
   return null;
 }
 // Operator console: separate lazy chunk (JS + CSS), never in the main bundle.
 const AdminApp = lazy(() => import("./admin"));
+const AnalystApp = lazy(() => import("./analyst"));
 
 function Loading() {
   return (
@@ -69,6 +70,7 @@ export function App() {
           <Route path="*" element={<NotFound inApp />} />
         </Route>
         <Route path="/admin/*" element={<AdminApp />} />
+        <Route path="/analyst" element={<AnalystApp />} />
         <Route path="*" element={<NotFound />} />
       </Routes>
     </Suspense>

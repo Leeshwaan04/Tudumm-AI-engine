@@ -492,13 +492,17 @@ function riskSections(): Section[] {
     },
     {
       id: "engine",
-      title: "Engine v0 is rule-based and uncalibrated",
+      title: "Where calls come from: engine v0 and research analysts",
       body: (
         <ul>
-          <li>Live calls come from engine v0: transparent rules on trend, momentum, order book, options and sentiment, applied to free public data.</li>
+          <li>Most live calls come from engine v0: transparent rules on trend, momentum, order book, options and sentiment, applied to free public data.</li>
           <li>
             Its confidence number is a heuristic score, not a measured probability. It hasn't yet been calibrated against enough closed outcomes, so
             read it as a ranking within Tudumm, not as a chance of winning.
+          </li>
+          <li>
+            Some calls are published by a research analyst. Those show the analyst's name, registration number if they have one, and any disclosure.
+            Their confidence number is the analyst's own judgement, not a measured probability.
           </li>
           <li>Sitting out is a deliberate outcome. A missing call is not a hidden one.</li>
         </ul>

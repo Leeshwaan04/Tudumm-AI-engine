@@ -16,7 +16,8 @@ const MAX_TRIGGERS_PER_RUN = 500;
 const MAX_RECIPIENTS_PER_EVENT = 1000;
 /** Repeating (oneShot=false) price alerts re-fire at most once per this window. */
 const REPEAT_COOLDOWN_MS = 24 * 3_600_000;
-const DISCLAIMER = "Engine v0 signals are rule-based and uncalibrated. Not investment advice.";
+const ENGINE_DISCLAIMER = "Engine v0 signals are rule-based and uncalibrated. Not investment advice.";
+const ANALYST_DISCLAIMER = "Published by a research analyst; see the call for the author and disclosures. Any call can lose money.";
 
 interface Note {
   id: string;
@@ -154,6 +155,7 @@ function describe(event: SignalEvent): { kind: "new_signal" | "signal_update"; t
   const sym = event.symbol;
   const dir = event.direction ?? "";
   const d = (event.detail ?? {}) as Record<string, unknown>;
+  const DISCLAIMER = d.engine === "analyst" ? ANALYST_DISCLAIMER : ENGINE_DISCLAIMER;
   switch (event.type) {
     case "issued":
     case "released": {
@@ -166,7 +168,7 @@ function describe(event: SignalEvent): { kind: "new_signal" | "signal_update"; t
     case "activated":
       return { kind: "signal_update", title: `${sym} ${dir} signal is active`, body: `Price entered the entry zone.${typeof d.price === "number" ? ` Last ${fmt(d.price)}.` : ""} ${DISCLAIMER}` };
     case "t1_hit":
-      return { kind: "signal_update", title: `${sym} hit target 1`, body: `Target 1 reached; the engine moves the stop to breakeven. ${DISCLAIMER}` };
+      return { kind: "signal_update", title: `${sym} hit target 1`, body: `Target 1 reached; the stop moves to breakeven. ${DISCLAIMER}` };
     case "closed": {
       const outcome = typeof d.outcome === "string" ? d.outcome.replace(/[^a-z_]/g, "") : "closed";
       const r = typeof d.r === "number" && Number.isFinite(d.r) ? ` (${d.r >= 0 ? "+" : ""}${d.r.toFixed(2)}R)` : "";

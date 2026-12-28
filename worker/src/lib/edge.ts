@@ -64,7 +64,7 @@ export async function safeEqual(a: string, b: string): Promise<boolean> {
   return crypto.subtle.timingSafeEqual(x, y);
 }
 
-const GATED = [/^\/app(\/|$)/, /^\/admin(\/|$)/, /^\/extension(\/|$)/, /^\/downloads(\/|$)/];
+const GATED = [/^\/app(\/|$)/, /^\/admin(\/|$)/, /^\/analyst(\/|$)/, /^\/extension(\/|$)/, /^\/downloads(\/|$)/];
 
 /** Optional Basic-auth gate (UAT_PASSWORD secret). Returns a 401 response, or null to continue. */
 export async function uatGate(request: Request, env: Env, pathname: string): Promise<Response | null> {

@@ -423,7 +423,7 @@ function buildCardBody(snap, opts) {
       ),
       statusPill(snap.status),
     ),
-    snap.live ? h("div", { class: "sc-engine" }, engineTag()) : null,
+    snap.live ? h("div", { class: "sc-engine" }, snap.analystName ? h("span", { class: "engine-tag" }, `ANALYST · ${snap.analystName}`) : engineTag()) : null,
     h(
       "div",
       { class: "sc-live" },

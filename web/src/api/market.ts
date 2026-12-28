@@ -49,6 +49,12 @@ function normNotes(v: unknown): Partial<Record<LayerId, string>> {
   return out;
 }
 
+function normAnalyst(v: unknown): Signal["analyst"] {
+  const o = (v && typeof v === "object" ? v : {}) as Raw;
+  const name = str(o.name);
+  return name ? { name, regNo: str(o.regNo), disclosure: str(o.disclosure) } : null;
+}
+
 function normSignal(symbol: string, rawSig: unknown, inst: Raw, now: number): Signal {
   const s = (rawSig && typeof rawSig === "object" ? rawSig : null) as Raw | null;
   const layerNotes = normNotes(s?.layerNotes ?? inst.layerNotes);
@@ -66,6 +72,7 @@ function normSignal(symbol: string, rawSig: unknown, inst: Raw, now: number): Si
     invalidation: str(s?.invalidation),
     live: true,
     engine: str(s?.engine) ?? str(inst.engine) ?? "v0",
+    analyst: normAnalyst(s?.analyst),
     calibrated: s?.calibrated === true || inst.calibrated === true,
     issuedAt: issuedAt ?? undefined,
     layerNotes,
